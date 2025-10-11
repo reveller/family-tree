@@ -4,7 +4,75 @@
  */
 
 const { validationResult } = require('express-validator');
+const neo4j = require('neo4j-driver');
 const driver = require('../config/database');
+
+/**
+ * Process approved request by creating actual tree data
+ */
+async function processApprovedRequest(session, request) {
+    try {
+        switch (request.type) {
+            case 'add_person':
+                await session.run(
+                    `CREATE (p:Person {
+                        id: randomUUID(),
+                        firstName: $firstName,
+                        lastName: $lastName,
+                        birthDate: $birthDate,
+                        deathDate: $deathDate,
+                        gender: $gender,
+                        createdAt: datetime(),
+                        updatedAt: datetime(),
+                        addedFromRequest: $requestId
+                    })
+                    RETURN p`,
+                    {
+                        firstName: request.firstName,
+                        lastName: request.lastName,
+                        birthDate: request.birthDate,
+                        deathDate: request.deathDate,
+                        gender: request.gender,
+                        requestId: request.id
+                    }
+                );
+                break;
+
+            case 'update_person':
+                if (request.relatedPersonId) {
+                    await session.run(
+                        `MATCH (p:Person {id: $personId})
+                         SET p.firstName = $firstName,
+                             p.lastName = $lastName,
+                             p.birthDate = $birthDate,
+                             p.deathDate = $deathDate,
+                             p.gender = $gender,
+                             p.updatedAt = datetime()
+                         RETURN p`,
+                        {
+                            personId: request.relatedPersonId,
+                            firstName: request.firstName,
+                            lastName: request.lastName,
+                            birthDate: request.birthDate,
+                            deathDate: request.deathDate,
+                            gender: request.gender
+                        }
+                    );
+                }
+                break;
+
+            case 'add_relationship':
+                if (request.relatedPersonId && request.relationshipType) {
+                    // This would require additional logic to handle relationship creation
+                    console.log('Relationship creation not yet implemented');
+                }
+                break;
+        }
+    } catch (error) {
+        console.error('Process approved request error:', error);
+        throw error;
+    }
+}
 
 class AdminController {
     /**
@@ -22,7 +90,10 @@ class AdminController {
                     OPTIONAL MATCH (r)-[:HAS_COMMENT]->(c:Comment)
                 `;
 
-                const params = { limit: parseInt(limit), offset: parseInt(offset) };
+                const params = { 
+                    limit: neo4j.int(parseInt(limit)), 
+                    offset: neo4j.int(parseInt(offset))
+                };
 
                 if (status && ['pending', 'approved', 'rejected'].includes(status)) {
                     query += ` WHERE r.status = $status`;
@@ -99,8 +170,8 @@ class AdminController {
                     { id, adminId }
                 );
 
-                // Process the request based on type
-                await this.processApprovedRequest(session, request);
+                // Process the request based on type  
+                await processApprovedRequest(session, request);
 
                 res.json({
                     message: 'Request approved successfully',
@@ -112,73 +183,6 @@ class AdminController {
         } catch (error) {
             console.error('Approve request error:', error);
             res.status(500).json({ error: 'Failed to approve request' });
-        }
-    }
-
-    /**
-     * Process approved request by creating actual tree data
-     */
-    async processApprovedRequest(session, request) {
-        try {
-            switch (request.type) {
-                case 'add_person':
-                    await session.run(
-                        `CREATE (p:Person {
-                            id: randomUUID(),
-                            firstName: $firstName,
-                            lastName: $lastName,
-                            birthDate: $birthDate,
-                            deathDate: $deathDate,
-                            gender: $gender,
-                            createdAt: datetime(),
-                            updatedAt: datetime(),
-                            addedFromRequest: $requestId
-                        })
-                        RETURN p`,
-                        {
-                            firstName: request.firstName,
-                            lastName: request.lastName,
-                            birthDate: request.birthDate,
-                            deathDate: request.deathDate,
-                            gender: request.gender,
-                            requestId: request.id
-                        }
-                    );
-                    break;
-
-                case 'update_person':
-                    if (request.relatedPersonId) {
-                        await session.run(
-                            `MATCH (p:Person {id: $personId})
-                             SET p.firstName = $firstName,
-                                 p.lastName = $lastName,
-                                 p.birthDate = $birthDate,
-                                 p.deathDate = $deathDate,
-                                 p.gender = $gender,
-                                 p.updatedAt = datetime()
-                             RETURN p`,
-                            {
-                                personId: request.relatedPersonId,
-                                firstName: request.firstName,
-                                lastName: request.lastName,
-                                birthDate: request.birthDate,
-                                deathDate: request.deathDate,
-                                gender: request.gender
-                            }
-                        );
-                    }
-                    break;
-
-                case 'add_relationship':
-                    if (request.relatedPersonId && request.relationshipType) {
-                        // This would require additional logic to handle relationship creation
-                        console.log('Relationship creation not yet implemented');
-                    }
-                    break;
-            }
-        } catch (error) {
-            console.error('Process approved request error:', error);
-            throw error;
         }
     }
 
@@ -368,6 +372,260 @@ class AdminController {
         } catch (error) {
             console.error('Get all users error:', error);
             res.status(500).json({ error: 'Failed to fetch users' });
+        }
+    }
+
+    /**
+     * Create a new user (admin only)
+     */
+    async createUser(req, res) {
+        try {
+            const errors = validationResult(req);
+            if (!errors.isEmpty()) {
+                return res.status(400).json({ errors: errors.array() });
+            }
+
+            const { email, password, firstName, lastName, isAdmin = false } = req.body;
+            const bcrypt = require('bcrypt');
+
+            const session = driver.session();
+            try {
+                // Check if user already exists
+                const existingUserResult = await session.run(
+                    'MATCH (u:User {email: $email}) RETURN u',
+                    { email }
+                );
+
+                if (existingUserResult.records.length > 0) {
+                    return res.status(400).json({ error: 'User with this email already exists' });
+                }
+
+                // Hash password
+                const hashedPassword = await bcrypt.hash(password, 10);
+
+                // Create user
+                const result = await session.run(
+                    `CREATE (u:User {
+                        id: randomUUID(),
+                        email: $email,
+                        password: $password,
+                        firstName: $firstName,
+                        lastName: $lastName,
+                        isAdmin: $isAdmin,
+                        createdAt: datetime(),
+                        updatedAt: datetime()
+                    })
+                    RETURN u`,
+                    {
+                        email,
+                        password: hashedPassword,
+                        firstName,
+                        lastName,
+                        isAdmin
+                    }
+                );
+
+                const newUser = result.records[0].get('u').properties;
+                delete newUser.password; // Never return password
+
+                res.status(201).json({
+                    message: 'User created successfully',
+                    user: newUser
+                });
+            } finally {
+                await session.close();
+            }
+        } catch (error) {
+            console.error('Create user error:', error);
+            res.status(500).json({ error: 'Failed to create user' });
+        }
+    }
+
+    /**
+     * Update user (admin only)
+     */
+    async updateUser(req, res) {
+        try {
+            const errors = validationResult(req);
+            if (!errors.isEmpty()) {
+                return res.status(400).json({ errors: errors.array() });
+            }
+
+            const { id } = req.params;
+            const { email, firstName, lastName, isAdmin } = req.body;
+
+            const session = driver.session();
+            try {
+                // Check if another user already has this email
+                if (email) {
+                    const existingUserResult = await session.run(
+                        'MATCH (u:User {email: $email}) WHERE u.id <> $id RETURN u',
+                        { email, id }
+                    );
+
+                    if (existingUserResult.records.length > 0) {
+                        return res.status(400).json({ error: 'Another user with this email already exists' });
+                    }
+                }
+
+                // Build update query dynamically
+                const updateFields = [];
+                const params = { id };
+
+                if (email !== undefined) {
+                    updateFields.push('u.email = $email');
+                    params.email = email;
+                }
+                if (firstName !== undefined) {
+                    updateFields.push('u.firstName = $firstName');
+                    params.firstName = firstName;
+                }
+                if (lastName !== undefined) {
+                    updateFields.push('u.lastName = $lastName');
+                    params.lastName = lastName;
+                }
+                if (isAdmin !== undefined) {
+                    updateFields.push('u.isAdmin = $isAdmin');
+                    params.isAdmin = isAdmin;
+                }
+
+                if (updateFields.length === 0) {
+                    return res.status(400).json({ error: 'No fields to update' });
+                }
+
+                updateFields.push('u.updatedAt = datetime()');
+
+                const result = await session.run(
+                    `MATCH (u:User {id: $id})
+                     SET ${updateFields.join(', ')}
+                     RETURN u`,
+                    params
+                );
+
+                if (result.records.length === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                const updatedUser = result.records[0].get('u').properties;
+                delete updatedUser.password; // Never return password
+
+                res.json({
+                    message: 'User updated successfully',
+                    user: updatedUser
+                });
+            } finally {
+                await session.close();
+            }
+        } catch (error) {
+            console.error('Update user error:', error);
+            res.status(500).json({ error: 'Failed to update user' });
+        }
+    }
+
+    /**
+     * Delete user (admin only)
+     */
+    async deleteUser(req, res) {
+        try {
+            const { id } = req.params;
+            const currentUserId = req.user.userId;
+
+            // Prevent admin from deleting themselves
+            if (id === currentUserId) {
+                return res.status(400).json({ error: 'You cannot delete your own account' });
+            }
+
+            const session = driver.session();
+            try {
+                // Check if user exists and get their info
+                const userResult = await session.run(
+                    'MATCH (u:User {id: $id}) RETURN u',
+                    { id }
+                );
+
+                if (userResult.records.length === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                const user = userResult.records[0].get('u').properties;
+
+                // Delete user and all related data
+                await session.run(
+                    `MATCH (u:User {id: $id})
+                     OPTIONAL MATCH (u)-[r1:SUBMITTED_BY]->(req:Request)
+                     OPTIONAL MATCH (req)-[r2:HAS_COMMENT]->(c:Comment)
+                     DELETE r1, r2, c, req, u`,
+                    { id }
+                );
+
+                res.json({
+                    message: 'User deleted successfully',
+                    deletedUser: {
+                        id: user.id,
+                        email: user.email,
+                        firstName: user.firstName,
+                        lastName: user.lastName
+                    }
+                });
+            } finally {
+                await session.close();
+            }
+        } catch (error) {
+            console.error('Delete user error:', error);
+            res.status(500).json({ error: 'Failed to delete user' });
+        }
+    }
+
+    /**
+     * Toggle admin status for a user (admin only)
+     */
+    async toggleAdminStatus(req, res) {
+        try {
+            const { id } = req.params;
+            const currentUserId = req.user.userId;
+
+            // Prevent admin from removing their own admin status
+            if (id === currentUserId) {
+                return res.status(400).json({ error: 'You cannot change your own admin status' });
+            }
+
+            const session = driver.session();
+            try {
+                // Get current user status
+                const userResult = await session.run(
+                    'MATCH (u:User {id: $id}) RETURN u',
+                    { id }
+                );
+
+                if (userResult.records.length === 0) {
+                    return res.status(404).json({ error: 'User not found' });
+                }
+
+                const user = userResult.records[0].get('u').properties;
+                const newAdminStatus = !user.isAdmin;
+
+                // Update admin status
+                const result = await session.run(
+                    `MATCH (u:User {id: $id})
+                     SET u.isAdmin = $isAdmin,
+                         u.updatedAt = datetime()
+                     RETURN u`,
+                    { id, isAdmin: newAdminStatus }
+                );
+
+                const updatedUser = result.records[0].get('u').properties;
+                delete updatedUser.password; // Never return password
+
+                res.json({
+                    message: `User ${newAdminStatus ? 'granted' : 'revoked'} admin rights successfully`,
+                    user: updatedUser
+                });
+            } finally {
+                await session.close();
+            }
+        } catch (error) {
+            console.error('Toggle admin status error:', error);
+            res.status(500).json({ error: 'Failed to toggle admin status' });
         }
     }
 }

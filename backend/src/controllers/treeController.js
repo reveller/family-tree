@@ -174,7 +174,7 @@ class TreeController {
             };
 
             const newPerson = await neo4jService.createPerson(personData);
-            
+
             res.status(201).json({
                 message: 'Person added successfully',
                 person: newPerson
@@ -186,6 +186,45 @@ class TreeController {
     }
 
     /**
+     * Update an existing person's information
+     */
+    async updatePerson(req, res) {
+        try {
+            const { id } = req.params;
+            const { firstName, lastName, maidenName, hyphenateName, birthDate, deathDate, gender } = req.body;
+
+            if (!id) {
+                return res.status(400).json({ error: 'Person ID is required' });
+            }
+
+            const updateData = {};
+            if (firstName !== undefined) updateData.firstName = firstName.trim();
+            if (lastName !== undefined) updateData.lastName = lastName.trim();
+            if (maidenName !== undefined) updateData.maidenName = maidenName ? maidenName.trim() : null;
+            if (hyphenateName !== undefined) updateData.hyphenateName = hyphenateName;
+            if (birthDate !== undefined) updateData.birthDate = birthDate;
+            if (deathDate !== undefined) updateData.deathDate = deathDate;
+            if (gender !== undefined) updateData.gender = gender.toLowerCase();
+
+            const updatedPerson = await neo4jService.updatePerson(id, updateData);
+
+            res.json({
+                message: 'Person updated successfully',
+                person: updatedPerson
+            });
+        } catch (error) {
+            console.error('Update person error:', error);
+            if (error.message === 'Person not found') {
+                res.status(404).json({ error: 'Person not found' });
+            } else if (error.message === 'No valid fields to update') {
+                res.status(400).json({ error: 'No valid fields to update' });
+            } else {
+                res.status(500).json({ error: 'Failed to update person' });
+            }
+        }
+    }
+
+    /**
      * Create relationship between two people
      */
     async createRelationship(req, res) {
@@ -193,41 +232,79 @@ class TreeController {
             const { person1Id, person2Id, relationshipType } = req.body;
 
             if (!person1Id || !person2Id || !relationshipType) {
-                return res.status(400).json({ 
-                    error: 'Person1 ID, Person2 ID, and relationship type are required' 
+                return res.status(400).json({
+                    error: 'Person1 ID, Person2 ID, and relationship type are required'
+                });
+            }
+
+            if (person1Id === person2Id) {
+                return res.status(400).json({
+                    error: 'Cannot create relationship between person and themselves'
                 });
             }
 
             const validTypes = ['PARENT', 'CHILD', 'SPOUSE', 'SIBLING'];
-            if (!validTypes.includes(relationshipType.toUpperCase())) {
-                return res.status(400).json({ 
-                    error: 'Invalid relationship type. Must be: PARENT, CHILD, SPOUSE, or SIBLING' 
+            const normalizedType = relationshipType.toUpperCase();
+
+            if (!validTypes.includes(normalizedType)) {
+                return res.status(400).json({
+                    error: 'Invalid relationship type. Must be: PARENT, CHILD, SPOUSE, or SIBLING'
                 });
             }
 
-            const relationship = await neo4jService.createRelationship(
-                person1Id, 
-                person2Id, 
-                relationshipType.toUpperCase()
-            );
+            // Handle spousal relationships with optimized bidirectional creation
+            let relationship, reverseRelationship;
 
-            // Create bidirectional relationship for certain types
-            let reverseRelationship = null;
-            const reverseType = this.getReverseRelationshipType(relationshipType.toUpperCase());
-            
-            if (reverseType && reverseType !== relationshipType.toUpperCase()) {
-                reverseRelationship = await neo4jService.createRelationship(
-                    person2Id, 
-                    person1Id, 
-                    reverseType
+            if (normalizedType === 'SPOUSE') {
+                const spouseResult = await neo4jService.createSpouseRelationship(person1Id, person2Id);
+                relationship = spouseResult.relationship;
+                reverseRelationship = spouseResult.reverseRelationship;
+            } else {
+                // Handle other relationship types
+                relationship = await neo4jService.createRelationship(
+                    person1Id,
+                    person2Id,
+                    normalizedType
                 );
-            } else if (relationshipType.toUpperCase() === 'SPOUSE' || relationshipType.toUpperCase() === 'SIBLING') {
-                // Symmetric relationships
-                reverseRelationship = await neo4jService.createRelationship(
-                    person2Id, 
-                    person1Id, 
-                    relationshipType.toUpperCase()
-                );
+
+                // Create bidirectional relationship for certain types
+                const reverseMap = {
+                    'PARENT': 'CHILD',
+                    'CHILD': 'PARENT',
+                    'SPOUSE': 'SPOUSE',
+                    'SIBLING': 'SIBLING'
+                };
+                const reverseType = reverseMap[normalizedType];
+
+                try {
+                    if (reverseType && reverseType !== normalizedType) {
+                        // Asymmetric relationships (PARENT/CHILD)
+                        reverseRelationship = await neo4jService.createRelationship(
+                            person2Id,
+                            person1Id,
+                            reverseType
+                        );
+                    } else if (normalizedType === 'SIBLING') {
+                        // Symmetric sibling relationship - create reverse relationship
+                        try {
+                            reverseRelationship = await neo4jService.createRelationship(
+                                person2Id,
+                                person1Id,
+                                normalizedType
+                            );
+                        } catch (reverseError) {
+                            // If reverse relationship already exists, that's fine for symmetric relationships
+                            if (reverseError.message.includes('already exists')) {
+                                console.log('Reverse sibling relationship already exists, which is expected');
+                            } else {
+                                throw reverseError;
+                            }
+                        }
+                    }
+                } catch (reverseError) {
+                    console.error('Error creating reverse relationship:', reverseError);
+                    // Don't fail the entire operation if reverse relationship fails
+                }
             }
 
             res.status(201).json({
@@ -237,9 +314,14 @@ class TreeController {
             });
         } catch (error) {
             console.error('Create relationship error:', error);
-            res.status(500).json({ error: 'Failed to create relationship' });
+            if (error.message.includes('already exists')) {
+                res.status(400).json({ error: error.message });
+            } else {
+                res.status(500).json({ error: 'Failed to create relationship' });
+            }
         }
     }
+
 
     /**
      * Get reverse relationship type for bidirectional relationships
@@ -288,6 +370,166 @@ class TreeController {
             console.error('Get stats error:', error);
             res.status(500).json({ error: 'Failed to fetch tree statistics' });
         }
+    }
+
+    /**
+     * Add a new person with relationship to existing person
+     */
+    async addPersonWithRelationship(req, res) {
+        try {
+            const {
+                firstName,
+                lastName,
+                maidenName,
+                hyphenateName,
+                birthDate,
+                deathDate,
+                gender,
+                relationshipType,
+                relatedPersonId
+            } = req.body;
+
+            // Validate required fields
+            if (!firstName || !lastName || !gender || !relationshipType || !relatedPersonId) {
+                return res.status(400).json({
+                    error: 'Missing required fields: firstName, lastName, gender, relationshipType, relatedPersonId'
+                });
+            }
+
+            // Validate relationship type
+            const validRelationshipTypes = ['sibling', 'spouse', 'parent', 'child'];
+            if (!validRelationshipTypes.includes(relationshipType)) {
+                return res.status(400).json({
+                    error: 'Invalid relationship type. Must be one of: sibling, spouse, parent, child'
+                });
+            }
+
+            const session = driver.session();
+            let sessionToUse = session;
+            try {
+                // Create the new person
+                const newPersonId = `${firstName.toLowerCase()}-${lastName.toLowerCase()}-${Date.now()}`;
+
+                await session.run(
+                    `CREATE (p:Person {
+                        id: $id,
+                        firstName: $firstName,
+                        lastName: $lastName,
+                        maidenName: $maidenName,
+                        hyphenateName: $hyphenateName,
+                        birthDate: $birthDate,
+                        deathDate: $deathDate,
+                        gender: $gender,
+                        createdAt: datetime(),
+                        updatedAt: datetime()
+                    })`,
+                    {
+                        id: newPersonId,
+                        firstName,
+                        lastName,
+                        maidenName: maidenName || null,
+                        hyphenateName: hyphenateName || false,
+                        birthDate: birthDate || null,
+                        deathDate: deathDate || null,
+                        gender
+                    }
+                );
+
+                // Create relationships based on type
+                if (relationshipType === 'spouse') {
+                    // Close current session and use neo4jService for spouse relationships
+                    await session.close();
+                    await require('../services/neo4jService').createSpouseRelationship(newPersonId, relatedPersonId);
+                    // Reopen session for fetching the created person
+                    sessionToUse = driver.session();
+                } else {
+                    await createRelationshipsForNewPerson(session, newPersonId, relatedPersonId, relationshipType);
+                }
+
+                // Fetch the created person
+                const result = await sessionToUse.run(
+                    'MATCH (p:Person {id: $id}) RETURN p',
+                    { id: newPersonId }
+                );
+
+                const newPerson = result.records[0].get('p').properties;
+
+                res.status(201).json({
+                    message: `${relationshipType} added successfully`,
+                    person: newPerson
+                });
+
+            } finally {
+                await sessionToUse.close();
+            }
+        } catch (error) {
+            console.error('Add person with relationship error:', error);
+            res.status(500).json({ error: 'Failed to add person' });
+        }
+    }
+
+}
+
+/**
+ * Create relationships between the new person and existing family members
+ */
+async function createRelationshipsForNewPerson(session, newPersonId, relatedPersonId, relationshipType) {
+    switch (relationshipType) {
+        case 'sibling':
+            // Create bidirectional sibling relationship
+            await session.run(
+                `MATCH (p1:Person {id: $newPersonId})
+                 MATCH (p2:Person {id: $relatedPersonId})
+                 CREATE (p1)-[:SIBLING]->(p2)
+                 CREATE (p2)-[:SIBLING]->(p1)`,
+                { newPersonId, relatedPersonId }
+            );
+
+            // Also create parent-child relationships with the sibling's parents
+            await session.run(
+                `MATCH (sibling:Person {id: $relatedPersonId})-[:CHILD]->(parent:Person)
+                 MATCH (newSibling:Person {id: $newPersonId})
+                 CREATE (newSibling)-[:CHILD]->(parent)
+                 CREATE (parent)-[:PARENT]->(newSibling)`,
+                { newPersonId, relatedPersonId }
+            );
+            break;
+
+        case 'spouse':
+            // This case should not be reached anymore as spouse relationships are handled in the main method
+            throw new Error('Spouse relationships should be handled by neo4jService.createSpouseRelationship');
+            break;
+
+        case 'parent':
+            // Create parent-child relationship
+            await session.run(
+                `MATCH (parent:Person {id: $newPersonId})
+                 MATCH (child:Person {id: $relatedPersonId})
+                 CREATE (parent)-[:PARENT]->(child)
+                 CREATE (child)-[:CHILD]->(parent)`,
+                { newPersonId, relatedPersonId }
+            );
+            break;
+
+        case 'child':
+            // Create parent-child relationship
+            await session.run(
+                `MATCH (parent:Person {id: $relatedPersonId})
+                 MATCH (child:Person {id: $newPersonId})
+                 CREATE (parent)-[:PARENT]->(child)
+                 CREATE (child)-[:CHILD]->(parent)`,
+                { newPersonId, relatedPersonId }
+            );
+
+            // If the parent has a spouse, also create parent-child relationship with spouse
+            await session.run(
+                `MATCH (parent:Person {id: $relatedPersonId})-[:SPOUSE]->(spouse:Person)
+                 MATCH (child:Person {id: $newPersonId})
+                 CREATE (spouse)-[:PARENT]->(child)
+                 CREATE (child)-[:CHILD]->(spouse)`,
+                { newPersonId, relatedPersonId }
+            );
+            break;
     }
 }
 

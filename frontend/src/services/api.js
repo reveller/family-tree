@@ -31,8 +31,22 @@ api.interceptors.request.use(
 
 // Handle response errors
 api.interceptors.response.use(
-    (response) => response,
+    (response) => {
+        console.log('API Response Success:', response.config.url, response.status);
+        return response;
+    },
     (error) => {
+        console.error('API Error Details:', {
+            url: error.config?.url,
+            method: error.config?.method,
+            status: error.response?.status,
+            statusText: error.response?.statusText,
+            data: error.response?.data,
+            message: error.message,
+            code: error.code,
+            stack: error.stack
+        });
+
         if (error.response?.status === 401) {
             // Token expired or invalid
             localStorage.removeItem('token');
@@ -53,6 +67,11 @@ export const authService = {
     getProfile: () => api.get('/auth/profile')
 };
 
+// Test service for debugging
+export const testService = {
+    testConnection: () => api.get('/test')
+};
+
 // Request services
 export const requestService = {
     createRequest: (data) => api.post('/requests', data, {
@@ -70,7 +89,14 @@ export const adminService = {
     getAllRequests: () => api.get('/admin/requests'),
     approveRequest: (id) => api.put(`/admin/requests/${id}/approve`),
     rejectRequest: (id, reason) => api.put(`/admin/requests/${id}/reject`, { reason }),
-    commentOnRequest: (id, comment) => api.post(`/admin/requests/${id}/comment`, { comment })
+    commentOnRequest: (id, comment) => api.post(`/admin/requests/${id}/comment`, { comment }),
+    
+    // User management
+    getAllUsers: () => api.get('/admin/users'),
+    createUser: (userData) => api.post('/admin/users', userData),
+    updateUser: (id, userData) => api.put(`/admin/users/${id}`, userData),
+    deleteUser: (id) => api.delete(`/admin/users/${id}`),
+    toggleAdminStatus: (id) => api.put(`/admin/users/${id}/toggle-admin`)
 };
 
 export default api;

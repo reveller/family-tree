@@ -6,7 +6,7 @@ const { authenticate } = require('../middleware/auth');
 
 // Registration validation
 const registerValidation = [
-    body('email').isEmail().normalizeEmail(),
+    body('email').isEmail(),
     body('password').isLength({ min: 6 }),
     body('firstName').trim().isLength({ min: 1 }),
     body('lastName').trim().isLength({ min: 1 })
@@ -14,7 +14,7 @@ const registerValidation = [
 
 // Login validation
 const loginValidation = [
-    body('email').isEmail().normalizeEmail(),
+    body('email').isEmail(),
     body('password').exists()
 ];
 

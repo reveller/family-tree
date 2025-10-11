@@ -70,9 +70,9 @@ const Tree = () => {
                     />
                 </div>
             </div>
-            
+
             {filteredData && filteredData.length > 0 ? (
-                <TreeVisualization treeData={filteredData} />
+                <TreeVisualization treeData={filteredData} onDataUpdate={loadTreeData} />
             ) : (
                 <div className="no-data">
                     <p>No family members found</p>

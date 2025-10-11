@@ -8,22 +8,35 @@
     overflow: hidden;
 }
 
+.tree-container {
+    overflow: auto;
+    background: #f8f9fa;
+}
+
 .tree-controls {
     position: absolute;
     top: 20px;
     left: 20px;
-    z-index: 10;
+    z-index: 100;
     display: flex;
     align-items: center;
     gap: 1rem;
-    background: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.95);
     padding: 1rem;
     border-radius: 8px;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
 }
 
-.tree-controls button {
-    padding: 0.5rem 1rem;
+.zoom-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-right: 1rem;
+    border-right: 1px solid #dee2e6;
+}
+
+.zoom-controls button {
+    padding: 0.5rem;
     background-color: #3498db;
     color: white;
     border: none;
@@ -31,10 +44,23 @@
     cursor: pointer;
     font-size: 0.875rem;
     transition: background-color 0.3s ease;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 
-.tree-controls button:hover {
+.zoom-controls button:hover {
     background-color: #2980b9;
+}
+
+.zoom-level {
+    font-size: 0.875rem;
+    color: #2c3e50;
+    font-weight: 600;
+    min-width: 50px;
+    text-align: center;
 }
 
 .legend {
@@ -63,6 +89,10 @@
 
 .legend-color.female {
     background-color: #E24A90;
+}
+
+.legend-color.other {
+    background-color: #9B59B6;
 }
 
 .tree-svg {
@@ -252,7 +282,9 @@
 .person-node-actions {
     padding: 1.5rem;
     border-top: 1px solid #ecf0f1;
-    text-align: right;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
 }
 
 .btn {
@@ -264,13 +296,119 @@
     transition: background-color 0.3s ease;
 }
 
+.btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
 .btn-primary {
     background-color: #3498db;
     color: white;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
     background-color: #2980b9;
+}
+
+.btn-secondary {
+    background-color: #95a5a6;
+    color: white;
+}
+
+.btn-secondary:hover:not(:disabled) {
+    background-color: #7f8c8d;
+}
+
+/* Person Edit Form Styles */
+.person-edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.person-edit-form .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.person-edit-form .form-group label {
+    font-weight: 600;
+    color: #2c3e50;
+    font-size: 0.875rem;
+}
+
+.person-edit-form .form-control {
+    padding: 0.75rem;
+    border: 1px solid #dfe6e9;
+    border-radius: 4px;
+    font-size: 1rem;
+    transition: border-color 0.3s ease;
+}
+
+.person-edit-form .form-control:focus {
+    outline: none;
+    border-color: #3498db;
+    box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.1);
+}
+
+/* Action Button Styles */
+.action-button {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid #ffffff;
+    color: white;
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    opacity: 0;
+    z-index: 10;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.person-card:hover .action-button {
+    opacity: 1;
+}
+
+.action-button:hover {
+    transform: scale(1.1);
+    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
+}
+
+.action-button.add-parent {
+    background: #8e44ad;
+}
+
+.action-button.add-parent:hover {
+    background: #9b59b6;
+}
+
+.action-button.add-spouse {
+    background: #e74c3c;
+}
+
+.action-button.add-spouse:hover {
+    background: #c0392b;
+}
+
+.action-button.add-sibling {
+    background: #3498db;
+}
+
+.action-button.add-sibling:hover {
+    background: #2980b9;
+}
+
+.action-button.add-child {
+    background: #27ae60;
+}
+
+.action-button.add-child:hover {
+    background: #2ecc71;
 }
 
 /* Responsive Design */

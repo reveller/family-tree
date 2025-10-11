@@ -1,379 +1,490 @@
 /**
- * D3.js-based family tree visualization component
- * Renders interactive, scalable family tree
+ * Family tree visualization component
+ * Renders proper generational hierarchy with connecting lines
  */
 
-import React, { useEffect, useRef, useState } from 'react';
-import * as d3 from 'd3';
+import React, { useRef, useState, useEffect } from 'react';
 import PersonNode from './PersonNode';
+import { treeService } from '../../services/tree';
+import { toast } from 'react-toastify';
 import './TreeVisualization.css';
 
-const TreeVisualization = ({ treeData }) => {
-    const svgRef = useRef(null);
-    const [selectedPerson, setSelectedPerson] = useState(null);
-    const [dimensions, setDimensions] = useState({ width: 1200, height: 800 });
-    const [collapsedNodes, setCollapsedNodes] = useState(new Set());
+const TreeVisualization = ({ treeData, onDataUpdate }) => {
+    const [selectedPersonData, setSelectedPersonData] = useState(null);
+    const [showAddForm, setShowAddForm] = useState(false);
+    const [addFormData, setAddFormData] = useState({
+        relationshipType: '',
+        relatedPerson: null,
+        relatedPersonId: null,
+        firstName: '',
+        lastName: '',
+        maidenName: '',
+        gender: '',
+        birthDate: '',
+        deathDate: ''
+    });
+    const treeRef = useRef(null);
+    const containerRef = useRef(null);
 
-    // Function to toggle node collapse
-    const toggleNode = (nodeId) => {
-        setCollapsedNodes(prev => {
-            const newSet = new Set(prev);
-            if (newSet.has(nodeId)) {
-                newSet.delete(nodeId);
-            } else {
-                newSet.add(nodeId);
-            }
-            return newSet;
-        });
+    // Pan and zoom state
+    const [scale, setScale] = useState(1);
+    const [position, setPosition] = useState({ x: 0, y: 0 });
+    const [isDragging, setIsDragging] = useState(false);
+    const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+
+    // Zoom and pan handlers
+    const handleZoomIn = () => {
+        setScale(prevScale => Math.min(prevScale + 0.2, 3));
     };
 
-    useEffect(() => {
-        if (!treeData || treeData.length === 0) return;
+    const handleZoomOut = () => {
+        setScale(prevScale => Math.max(prevScale - 0.2, 0.3));
+    };
 
-        // Clear previous visualization
-        d3.select(svgRef.current).selectAll("*").remove();
+    const handleZoomReset = () => {
+        setScale(1);
+        setPosition({ x: 0, y: 0 });
+    };
 
-        const svg = d3.select(svgRef.current)
-            .attr("width", dimensions.width)
-            .attr("height", dimensions.height);
+    const handleMouseDown = (e) => {
+        // Only start dragging if clicking on the background, not on person cards
+        if (e.target === containerRef.current || e.target === treeRef.current) {
+            setIsDragging(true);
+            setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
+        }
+    };
 
-        // Create zoom behavior
-        const zoom = d3.zoom()
-            .scaleExtent([0.1, 4])
-            .on("zoom", (event) => {
-                g.attr("transform", event.transform);
-            });
-
-        svg.call(zoom);
-
-        // Create main group for transformation
-        const g = svg.append("g")
-            .attr("transform", `translate(${dimensions.width / 2}, 50)`);
-
-        // Create multi-generational family tree layout
-        let allNodes = [];
-        let allLinks = [];
-        const familyUnits = new Map();
-        const generations = [];
-        
-        // Define the 4 generations based on birth years
-        const generation1 = treeData.filter(p => parseInt(p.person.birthDate) <= 1930); // William & Elizabeth
-        const generation2 = treeData.filter(p => parseInt(p.person.birthDate) > 1930 && parseInt(p.person.birthDate) <= 1960); // Robert, Mary, Thomas, Margaret, Carlos
-        const generation3 = treeData.filter(p => parseInt(p.person.birthDate) > 1960 && parseInt(p.person.birthDate) <= 1990); // David, Sarah, James, Lisa, Antonio, Jennifer, Michael
-        const generation4 = treeData.filter(p => parseInt(p.person.birthDate) > 1990); // Emily, Alex, Ryan, Sophia, Ethan, Chloe
-        
-        generations.push(generation1, generation2, generation3, generation4);
-        
-        // Build family units for each generation
-        generations.forEach((generation, genIndex) => {
-            const processedInGen = new Set();
-            
-            generation.forEach(personData => {
-                if (!processedInGen.has(personData.person.id)) {
-                    const spouseRel = personData.relationships.find(r => r.type === 'SPOUSE');
-                    if (spouseRel) {
-                        const spouseData = generation.find(p => p.person.id === spouseRel.person.id);
-                        if (spouseData && !processedInGen.has(spouseData.person.id)) {
-                            const familyId = `${personData.person.id}_${spouseData.person.id}`;
-                            familyUnits.set(familyId, {
-                                spouse1: { data: personData, generation: genIndex },
-                                spouse2: { data: spouseData, generation: genIndex },
-                                generation: genIndex
-                            });
-                            processedInGen.add(personData.person.id);
-                            processedInGen.add(spouseData.person.id);
-                        }
-                    } else {
-                        // Single person
-                        familyUnits.set(personData.person.id, {
-                            spouse1: { data: personData, generation: genIndex },
-                            generation: genIndex,
-                            single: true
-                        });
-                        processedInGen.add(personData.person.id);
-                    }
-                }
-            });
-        });
-
-        // Position family units by generation
-        const levelHeight = 180;
-        const familySpacing = 350;
-        const spouseSpacing = 180;
-        
-        generations.forEach((generation, genIndex) => {
-            const y = 50 + (genIndex * levelHeight);
-            
-            // Get family units for this generation
-            const genFamilyUnits = Array.from(familyUnits.values()).filter(unit => unit.generation === genIndex);
-            
-            // Calculate total width needed for this generation
-            let totalWidth = 0;
-            genFamilyUnits.forEach(unit => {
-                if (unit.single) {
-                    totalWidth += 200; // Width for single person
-                } else {
-                    totalWidth += familySpacing; // Width for married couple + spacing
-                }
-            });
-            
-            // Start positioning from center, working outward
-            let currentX = -(totalWidth / 2);
-            
-            genFamilyUnits.forEach(unit => {
-                if (unit.single) {
-                    // Single person
-                    unit.spouse1.x = currentX + 100; // Center the single person in their allocated space
-                    unit.spouse1.y = y;
-                    unit.spouse1.generation = genIndex;
-                    allNodes.push(unit.spouse1);
-                    currentX += 200;
-                } else {
-                    // Married couple - center them in their allocated space
-                    const coupleCenter = currentX + (familySpacing / 2);
-                    unit.spouse1.x = coupleCenter - (spouseSpacing / 2);
-                    unit.spouse1.y = y;
-                    unit.spouse1.generation = genIndex;
-                    unit.spouse2.x = coupleCenter + (spouseSpacing / 2);
-                    unit.spouse2.y = y;
-                    unit.spouse2.generation = genIndex;
-                    
-                    allNodes.push(unit.spouse1, unit.spouse2);
-                    currentX += familySpacing;
-                }
-            });
-        });
-
-        // Create parent-child links based on relationships
-        treeData.forEach(personData => {
-            const childRels = personData.relationships.filter(r => r.type === 'CHILD');
-            childRels.forEach(rel => {
-                const parentNode = allNodes.find(n => n.data.person.id === rel.person.id);
-                const childNode = allNodes.find(n => n.data.person.id === personData.person.id);
-                if (parentNode && childNode) {
-                    allLinks.push({ source: parentNode, target: childNode });
-                }
-            });
-        });
-        
-        // Tree is already centered since we positioned each generation around x=0
-        
-        // Store familyUnits for drawing relationship lines
-        window.familyUnits = familyUnits;
-
-        // Add title
-        g.append("text")
-            .attr("x", 0)
-            .attr("y", -20)
-            .attr("text-anchor", "middle")
-            .attr("font-size", "16px")
-            .attr("font-weight", "bold")
-            .attr("fill", "#2c3e50")
-            .text("Family Tree");
-
-        // Draw relationship lines
-        const linkGroup = g.append("g").attr("class", "links");
-        
-        // Draw spouse connection lines (horizontal lines between spouses)
-        if (window.familyUnits) {
-            window.familyUnits.forEach(unit => {
-                if (unit.spouse1 && unit.spouse2) {
-                    linkGroup.append("line")
-                        .attr("class", "spouse-link")
-                        .attr("x1", unit.spouse1.x + 65) // Right edge of spouse1 card
-                        .attr("y1", unit.spouse1.y)      // Center of spouse1 card
-                        .attr("x2", unit.spouse2.x - 65) // Left edge of spouse2 card
-                        .attr("y2", unit.spouse2.y)      // Center of spouse2 card
-                        .attr("stroke", "#E74C3C")       // Bright red for marriage
-                        .attr("stroke-width", 5)         // Thicker line
-                        .attr("opacity", 1.0)            // Full opacity
-                        .attr("stroke-dasharray", "5,5") // Dashed line for marriage
-                        .style("pointer-events", "none");
-                }
+    const handleMouseMove = (e) => {
+        if (isDragging) {
+            setPosition({
+                x: e.clientX - dragStart.x,
+                y: e.clientY - dragStart.y
             });
         }
-        
-        // Draw parent-child relationship lines
-        linkGroup.selectAll(".parent-child-link")
-            .data(allLinks)
-            .enter()
-            .append("path")
-            .attr("class", "parent-child-link")
-            .attr("d", d => {
-                // Find if target has two parents (spouse pair)
-                let parentCenterX = d.source.x;
-                const spouseRel = d.source.data.relationships.find(r => r.type === 'SPOUSE');
-                if (spouseRel) {
-                    const spouse = allNodes.find(n => n.data.person.id === spouseRel.person.id);
-                    if (spouse) {
-                        parentCenterX = (d.source.x + spouse.x) / 2; // Center between parents
-                    }
-                }
-                
-                const sourceX = parentCenterX;
-                const sourceY = d.source.y + 35; // Bottom of parent(s)
-                const targetX = d.target.x;
-                const targetY = d.target.y - 35; // Top of child card
-                
-                const midY = sourceY + 40;
-                
-                // Create clear parent-child connection
-                return `M${sourceX},${sourceY} 
-                        L${sourceX},${midY} 
-                        L${targetX},${midY} 
-                        L${targetX},${targetY}`;
-            })
-            .attr("fill", "none")
-            .attr("stroke", "#2C3E50")
-            .attr("stroke-width", 4)
-            .attr("opacity", 1.0)
-            .attr("stroke-linecap", "round")
-            .attr("stroke-linejoin", "round")
-            .style("pointer-events", "none");
+    };
 
-        // Draw nodes as cards
-        const nodes = g.selectAll(".node")
-            .data(allNodes)
-            .enter()
-            .append("g")
-            .attr("class", "node")
-            .attr("transform", d => `translate(${d.x}, ${d.y})`);
+    const handleMouseUp = () => {
+        setIsDragging(false);
+    };
 
-        // Add card background
-        nodes.append("rect")
-            .attr("x", -60)
-            .attr("y", -35)
-            .attr("width", 120)
-            .attr("height", 70)
-            .attr("rx", 8)
-            .attr("ry", 8)
-            .attr("fill", "#ffffff")
-            .attr("stroke", "#e0e0e0")
-            .attr("stroke-width", 1)
-            .attr("filter", "drop-shadow(0 2px 4px rgba(0,0,0,0.1))")
-            .style("cursor", "pointer")
-            .on("click", (event, d) => {
-                setSelectedPerson(d.data.person);
+    const handleWheel = (e) => {
+        e.preventDefault();
+        const delta = e.deltaY * -0.001;
+        setScale(prevScale => Math.min(Math.max(prevScale + delta, 0.3), 3));
+    };
+
+    // Add event listeners for pan functionality
+    useEffect(() => {
+        const container = containerRef.current;
+        if (container) {
+            container.addEventListener('wheel', handleWheel, { passive: false });
+            return () => {
+                container.removeEventListener('wheel', handleWheel);
+            };
+        }
+    }, []);
+
+    // Function to handle person click and fetch detailed data
+    const handlePersonClick = async (personId) => {
+        try {
+            const detailedPersonData = await treeService.getPerson(personId);
+            setSelectedPersonData(detailedPersonData);
+        } catch (error) {
+            console.error('Error fetching person details:', error);
+            toast.error('Failed to load person details');
+        }
+    };
+
+    // Function to handle person update and refresh tree
+    const handlePersonUpdate = () => {
+        if (onDataUpdate) {
+            onDataUpdate(); // Refresh the tree data
+        }
+        setSelectedPersonData(null); // Close the modal
+    };
+
+    // Function to open add person form
+    const handleOpenAddForm = (relationshipType, relatedPerson) => {
+        setAddFormData({
+            relationshipType,
+            relatedPerson,
+            relatedPersonId: relatedPerson.id,
+            firstName: '',
+            lastName: '',
+            maidenName: '',
+            gender: '',
+            birthDate: '',
+            deathDate: ''
+        });
+        setShowAddForm(true);
+    };
+
+    // Function to handle add form input changes
+    const handleAddFormChange = (e) => {
+        const { name, value } = e.target;
+        setAddFormData(prev => ({
+            ...prev,
+            [name]: value
+        }));
+    };
+
+    // Function to submit add person form
+    const handleAddPersonSubmit = async (e) => {
+        e.preventDefault();
+
+        // Validate required fields
+        if (!addFormData.firstName || !addFormData.lastName || !addFormData.gender) {
+            toast.error('First name, last name, and gender are required');
+            return;
+        }
+
+        try {
+            // Strip 'add-' prefix from relationship type for API
+            const cleanRelationshipType = addFormData.relationshipType.replace('add-', '');
+
+            await treeService.addPersonWithRelationship({
+                firstName: addFormData.firstName.trim(),
+                lastName: addFormData.lastName.trim(),
+                maidenName: addFormData.maidenName ? addFormData.maidenName.trim() : null,
+                gender: addFormData.gender,
+                birthDate: addFormData.birthDate || null,
+                deathDate: addFormData.deathDate || null,
+                relationshipType: cleanRelationshipType,
+                relatedPersonId: addFormData.relatedPersonId
             });
 
-        // Add profile image placeholder
-        nodes.append("circle")
-            .attr("cx", 0)
-            .attr("cy", -15)
-            .attr("r", 12)
-            .attr("fill", d => d.data.person.gender === 'male' ? '#4A90E2' : '#E24A90')
-            .attr("stroke", "#ffffff")
-            .attr("stroke-width", 2);
+            toast.success(`${cleanRelationshipType.charAt(0).toUpperCase() + cleanRelationshipType.slice(1)} added successfully!`);
+            setShowAddForm(false);
 
-        // Add gender icon
-        nodes.append("text")
-            .attr("x", 0)
-            .attr("y", -10)
-            .attr("text-anchor", "middle")
-            .attr("fill", "white")
-            .attr("font-size", "12px")
-            .attr("font-weight", "bold")
-            .text(d => d.data.person.gender === 'male' ? '♂' : '♀');
-
-        // Add name
-        nodes.append("text")
-            .attr("x", 0)
-            .attr("y", 8)
-            .attr("text-anchor", "middle")
-            .attr("fill", "#333")
-            .attr("font-size", "11px")
-            .attr("font-weight", "600")
-            .text(d => `${d.data.person.firstName} ${d.data.person.lastName}`)
-            .each(function(d) {
-                const text = d3.select(this);
-                const name = `${d.data.person.firstName} ${d.data.person.lastName}`;
-                if (name.length > 16) {
-                    text.text(name.substring(0, 14) + '...');
-                }
+            // Reset form
+            setAddFormData({
+                relationshipType: '',
+                relatedPerson: null,
+                relatedPersonId: null,
+                firstName: '',
+                lastName: '',
+                maidenName: '',
+                gender: '',
+                birthDate: '',
+                deathDate: ''
             });
 
-        // Add birth/death dates
-        nodes.append("text")
-            .attr("x", 0)
-            .attr("y", 22)
-            .attr("text-anchor", "middle")
-            .attr("fill", "#666")
-            .attr("font-size", "9px")
-            .text(d => {
-                const birth = d.data.person.birthDate ? new Date(d.data.person.birthDate).getFullYear() : '?';
-                const death = d.data.person.deathDate ? new Date(d.data.person.deathDate).getFullYear() : '';
-                return death ? `${birth} - ${death}` : `b. ${birth}`;
-            });
+            // Refresh tree data
+            if (onDataUpdate) {
+                onDataUpdate();
+            }
+        } catch (error) {
+            console.error('Error adding person:', error);
+            toast.error('Failed to add person: ' + (error.response?.data?.error || error.message));
+        }
+    };
 
-        // Add expand/collapse buttons for nodes with children
-        const expandableNodes = nodes.filter(d => d.children || d._children);
-        
-        expandableNodes
-            .append("circle")
-            .attr("cx", 45)
-            .attr("cy", -25)
-            .attr("r", 8)
-            .attr("fill", d => collapsedNodes.has(d.data.person.id) ? "#FF6B6B" : "#4CAF50")
-            .attr("stroke", "#ffffff")
-            .attr("stroke-width", 1)
-            .style("cursor", "pointer")
-            .on("click", (event, d) => {
-                event.stopPropagation();
-                toggleNode(d.data.person.id);
-            });
+    if (!treeData || treeData.length === 0) {
+        return (
+            <div className="tree-visualization">
+                <div className="tree-controls">
+                    <div className="zoom-controls">
+                        <button onClick={handleZoomIn} title="Zoom In">
+                            <i className="fas fa-plus"></i>
+                        </button>
+                        <button onClick={handleZoomOut} title="Zoom Out">
+                            <i className="fas fa-minus"></i>
+                        </button>
+                        <button onClick={handleZoomReset} title="Reset View">
+                            <i className="fas fa-expand"></i>
+                        </button>
+                        <span className="zoom-level">{Math.round(scale * 100)}%</span>
+                    </div>
+                    <div className="legend">
+                        <span className="legend-item">
+                            <span className="legend-color male"></span> Male
+                        </span>
+                        <span className="legend-item">
+                            <span className="legend-color female"></span> Female
+                        </span>
+                    </div>
+                </div>
+                <div style={{padding: '20px', backgroundColor: '#f0f0f0', minHeight: '400px'}}>
+                    <p>No tree data available</p>
+                </div>
+            </div>
+        );
+    }
 
-        expandableNodes
-            .append("text")
-            .attr("x", 45)
-            .attr("y", -20)
-            .attr("text-anchor", "middle")
-            .attr("fill", "white")
-            .attr("font-size", "12px")
-            .attr("font-weight", "bold")
-            .text(d => collapsedNodes.has(d.data.person.id) ? "+" : "−")
-            .style("cursor", "pointer")
-            .on("click", (event, d) => {
-                event.stopPropagation();
-                toggleNode(d.data.person.id);
-            });
+    // Organize data by generation based on family relationships
+    const organizeByGeneration = (data) => {
+        const generations = {};
+        const processed = new Set();
+        const familyUnits = new Map();
+        const personGenerations = new Map(); // Track each person's generation number
 
-        // Add hover effect for cards
-        nodes.on("mouseenter", function(event, d) {
-            d3.select(this).select("rect")
-                .transition()
-                .duration(200)
-                .attr("stroke", "#4A90E2")
-                .attr("stroke-width", 2)
-                .attr("filter", "drop-shadow(0 4px 8px rgba(0,0,0,0.15))");
-        })
-        .on("mouseleave", function(event, d) {
-            d3.select(this).select("rect")
-                .transition()
-                .duration(200)
-                .attr("stroke", "#e0e0e0")
-                .attr("stroke-width", 1)
-                .attr("filter", "drop-shadow(0 2px 4px rgba(0,0,0,0.1))");
+        // Build a map of person data for quick lookup
+        const personDataMap = new Map();
+        data.forEach(personData => {
+            personDataMap.set(personData.person.id, personData);
         });
 
-    }, [treeData, dimensions, collapsedNodes]);
+        // Calculate depth (number of descendant generations) for each person
+        const calculateDepth = (personId, visited = new Set()) => {
+            if (visited.has(personId)) return 0;
+            visited.add(personId);
 
-    // Handle window resize
-    useEffect(() => {
-        const handleResize = () => {
-            setDimensions({
-                width: window.innerWidth * 0.9,
-                height: window.innerHeight * 0.7
+            const personData = personDataMap.get(personId);
+            if (!personData) return 0;
+
+            const children = personData.relationships.filter(r => r.type === 'PARENT');
+            if (children.length === 0) return 0;
+
+            let maxChildDepth = 0;
+            children.forEach(child => {
+                const childDepth = calculateDepth(child.person.id, visited);
+                maxChildDepth = Math.max(maxChildDepth, childDepth);
+            });
+
+            return maxChildDepth + 1;
+        };
+
+        // Find root people (those with no parents in the system)
+        // Note: In outgoing relationship model, CHILD relationships point TO parents
+        // Exclude people who married into a family (their spouse has parents but they don't)
+        const findRoots = () => {
+            const potentialRoots = [];
+
+            data.forEach(personData => {
+                const parents = personData.relationships.filter(r => r.type === 'CHILD');
+                if (parents.length === 0) {
+                    // Check if this person's spouse has parents
+                    const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+                    let isMarriedIn = false;
+
+                    spouses.forEach(spouseRel => {
+                        const spouseData = personDataMap.get(spouseRel.person.id);
+                        if (spouseData) {
+                            const spouseParents = spouseData.relationships.filter(r => r.type === 'CHILD');
+                            if (spouseParents.length > 0) {
+                                // This person married into a family, not a root
+                                isMarriedIn = true;
+                            }
+                        }
+                    });
+
+                    if (!isMarriedIn) {
+                        const depth = calculateDepth(personData.person.id);
+                        potentialRoots.push({ id: personData.person.id, depth });
+                    }
+                }
+            });
+
+            // Find the maximum depth
+            const maxDepth = Math.max(...potentialRoots.map(r => r.depth), 0);
+
+            // Only return people with maximum depth as true roots
+            return potentialRoots.filter(r => r.depth === maxDepth).map(r => r.id);
+        };
+
+        // Assign generations starting from roots using BFS
+        const assignGenerations = () => {
+            const roots = findRoots();
+            const queue = [];
+
+            // Start with all roots at generation 1
+            roots.forEach(rootId => {
+                personGenerations.set(rootId, 1);
+                queue.push(rootId);
+            });
+
+            // BFS to assign generations
+            // Note: In outgoing model, PARENT relationships point TO children
+            while (queue.length > 0) {
+                const personId = queue.shift();
+                const currentGen = personGenerations.get(personId);
+                const personData = personDataMap.get(personId);
+
+                if (!personData) continue;
+
+                // Find all children (PARENT relationships in outgoing model)
+                const children = personData.relationships.filter(r => r.type === 'PARENT');
+
+                children.forEach(child => {
+                    const childId = child.person.id;
+
+                    // If child hasn't been assigned yet, or if this would be a higher generation
+                    if (!personGenerations.has(childId)) {
+                        personGenerations.set(childId, currentGen + 1);
+                        queue.push(childId);
+                    } else {
+                        // Take the max generation (in case child has multiple parents)
+                        const existingGen = personGenerations.get(childId);
+                        if (currentGen + 1 > existingGen) {
+                            personGenerations.set(childId, currentGen + 1);
+                        }
+                    }
+                });
+
+                // Also ensure spouses are in the same generation
+                const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+                spouses.forEach(spouse => {
+                    const spouseId = spouse.person.id;
+                    if (!personGenerations.has(spouseId)) {
+                        personGenerations.set(spouseId, currentGen);
+                    }
+                });
+            }
+
+            // Handle any remaining unassigned people by working backwards from their children
+            // This handles cases like Mark (parent of Jennie) who wasn't reached in the forward BFS
+            let changed = true;
+            while (changed) {
+                changed = false;
+                data.forEach(personData => {
+                    if (!personGenerations.has(personData.person.id)) {
+                        // This person hasn't been assigned yet
+                        // Check if they have any children with assigned generations
+                        const children = personData.relationships.filter(r => r.type === 'PARENT');
+
+                        if (children.length > 0) {
+                            // Find the minimum generation among children
+                            let minChildGen = Infinity;
+                            let hasAssignedChild = false;
+
+                            children.forEach(child => {
+                                if (personGenerations.has(child.person.id)) {
+                                    hasAssignedChild = true;
+                                    minChildGen = Math.min(minChildGen, personGenerations.get(child.person.id));
+                                }
+                            });
+
+                            if (hasAssignedChild) {
+                                // Parent should be one generation before earliest child
+                                personGenerations.set(personData.person.id, minChildGen - 1);
+                                changed = true;
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Final fallback for any truly orphaned nodes
+            data.forEach(personData => {
+                if (!personGenerations.has(personData.person.id)) {
+                    personGenerations.set(personData.person.id, 1);
+                }
             });
         };
 
-        window.addEventListener('resize', handleResize);
-        return () => window.removeEventListener('resize', handleResize);
-    }, []);
+        assignGenerations();
+
+        // Now organize into generation structures
+        data.forEach(personData => {
+            // Skip if this person has already been processed
+            if (processed.has(personData.person.id)) return;
+
+            const generation = personGenerations.get(personData.person.id) || 1;
+
+            if (!generations[generation]) generations[generation] = [];
+
+            // Check for spouse relationships
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+
+            if (spouses.length > 0) {
+                // Use the first spouse relationship (deduplicate)
+                const spouse = spouses[0];
+
+                // Only create family unit if spouse hasn't been processed yet
+                if (!processed.has(spouse.person.id)) {
+                    // Mark both as processed immediately to prevent duplicate processing
+                    processed.add(personData.person.id);
+                    processed.add(spouse.person.id);
+
+                    // Create family unit with spouse data from relationship
+                    const familyUnit = {
+                        type: 'family',
+                        person1: personData,
+                        person2: {
+                            person: spouse.person,
+                            relationships: [] // Spouse data from relationship doesn't need relationships
+                        },
+                        id: `family-${generation}-${generations[generation].length}`
+                    };
+                    generations[generation].push(familyUnit);
+
+                    // Store family unit for parent-child lookup
+                    familyUnits.set(personData.person.id, familyUnit);
+                    familyUnits.set(spouse.person.id, familyUnit);
+                } else {
+                    // Spouse was already processed, just mark this person as processed
+                    processed.add(personData.person.id);
+                }
+            } else {
+                // Single person
+                processed.add(personData.person.id);
+
+                const singleUnit = {
+                    type: 'single',
+                    person: personData,
+                    id: `single-${generation}-${generations[generation].length}`
+                };
+                generations[generation].push(singleUnit);
+                familyUnits.set(personData.person.id, singleUnit);
+            }
+        });
+
+        return { generations, familyUnits };
+    };
+
+    // Find parent-child relationships for connecting lines
+    // Note: In outgoing model, PARENT relationships point TO children
+    const findParentChildConnections = (data, familyUnits) => {
+        const connections = [];
+
+        data.forEach(personData => {
+            const children = personData.relationships.filter(r => r.type === 'PARENT');
+
+            children.forEach(child => {
+                const childUnit = familyUnits.get(child.person.id);
+                const parentUnit = familyUnits.get(personData.person.id);
+
+                if (childUnit && parentUnit) {
+                    connections.push({
+                        parentUnit,
+                        childUnit,
+                        parentId: personData.person.id,
+                        childId: child.person.id
+                    });
+                }
+            });
+        });
+
+        return connections;
+    };
+
+    const { generations, familyUnits } = organizeByGeneration(treeData);
+    const generationKeys = Object.keys(generations).sort((a, b) => parseInt(a) - parseInt(b));
+    const parentChildConnections = findParentChildConnections(treeData, familyUnits);
+
+    // Debug logging
+    console.log('TreeVisualization Debug:', {
+        treeData: treeData,
+        generations: generations,
+        generationKeys: generationKeys,
+        familyUnits: familyUnits
+    });
 
     return (
         <div className="tree-visualization">
             <div className="tree-controls">
-                <button onClick={() => setSelectedPerson(null)}>Reset View</button>
+                <div className="zoom-controls">
+                    <button onClick={handleZoomIn} title="Zoom In">
+                        <i className="fas fa-plus"></i>
+                    </button>
+                    <button onClick={handleZoomOut} title="Zoom Out">
+                        <i className="fas fa-minus"></i>
+                    </button>
+                    <button onClick={handleZoomReset} title="Reset View">
+                        <i className="fas fa-expand"></i>
+                    </button>
+                    <span className="zoom-level">{Math.round(scale * 100)}%</span>
+                </div>
                 <div className="legend">
                     <span className="legend-item">
                         <span className="legend-color male"></span> Male
@@ -381,15 +492,596 @@ const TreeVisualization = ({ treeData }) => {
                     <span className="legend-item">
                         <span className="legend-color female"></span> Female
                     </span>
+                    <span className="legend-item">
+                        <span className="legend-color other"></span> Other
+                    </span>
                 </div>
             </div>
-            <svg ref={svgRef} className="tree-svg"></svg>
-            {selectedPerson && (
-                <PersonNode 
-                    person={selectedPerson} 
-                    onClose={() => setSelectedPerson(null)} 
+
+            <div
+                ref={containerRef}
+                className="tree-container"
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseUp}
+                style={{
+                    cursor: isDragging ? 'grabbing' : 'grab',
+                    overflow: 'auto',
+                    width: '100%',
+                    height: 'calc(100vh - 80px)',
+                    position: 'relative'
+                }}
+            >
+                <div
+                    ref={treeRef}
+                    style={{
+                        padding: '20px',
+                        backgroundColor: '#f8f9fa',
+                        minHeight: '600px',
+                        position: 'relative',
+                        transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
+                        transformOrigin: 'top left',
+                        transition: isDragging ? 'none' : 'transform 0.1s ease-out'
+                    }}
+                >
+                <h3 style={{textAlign: 'center', marginBottom: '40px', color: '#2c3e50'}}>
+                    Family Tree ({treeData.length} people) - Generational Layout Active
+                </h3>
+
+                {/* Generations */}
+                {generationKeys.map((genKey, genIndex) => {
+                    const generation = generations[genKey];
+
+                    return (
+                        <div key={genKey} style={{
+                            marginBottom: '60px',
+                            padding: '20px',
+                            backgroundColor: '#ffffff',
+                            borderRadius: '12px',
+                            boxShadow: '0 2px 8px rgba(0,0,0,0.1)'
+                        }}>
+                            <h4 style={{
+                                textAlign: 'center',
+                                color: '#495057',
+                                marginBottom: '30px',
+                                fontSize: '16px'
+                            }}>
+                                Generation {parseInt(genKey)}
+                            </h4>
+
+                            <div style={{
+                                display: 'flex',
+                                justifyContent: 'center',
+                                alignItems: 'center',
+                                gap: '80px',
+                                flexWrap: 'wrap'
+                            }}>
+                                {generation.map((unit, unitIndex) => {
+                                    if (unit.type === 'family') {
+                                        return (
+                                            <div key={unit.id} id={unit.id} style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '20px',
+                                                padding: '15px',
+                                                backgroundColor: '#fff5f5',
+                                                borderRadius: '12px',
+                                                border: '2px solid #ffebee'
+                                            }}>
+                                                <div id={`person-${unit.person1.person.id}`}>
+                                                    <PersonCard
+                                                        person={unit.person1.person}
+                                                        personData={unit.person1}
+                                                        onClick={() => handlePersonClick(unit.person1.person.id)}
+                                                        onAddRelationship={handleOpenAddForm}
+                                                    />
+                                                </div>
+
+                                                <div style={{
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    alignItems: 'center',
+                                                    gap: '5px'
+                                                }}>
+                                                    <div style={{
+                                                        width: '30px',
+                                                        height: '4px',
+                                                        backgroundColor: '#E74C3C',
+                                                        borderRadius: '2px'
+                                                    }}></div>
+                                                    <div style={{
+                                                        backgroundColor: '#E74C3C',
+                                                        color: 'white',
+                                                        fontSize: '12px',
+                                                        padding: '3px 6px',
+                                                        borderRadius: '8px',
+                                                        fontWeight: 'bold'
+                                                    }}>
+                                                        ❤️
+                                                    </div>
+                                                    <div style={{
+                                                        width: '30px',
+                                                        height: '4px',
+                                                        backgroundColor: '#E74C3C',
+                                                        borderRadius: '2px'
+                                                    }}></div>
+                                                </div>
+
+                                                <div id={`person-${unit.person2.person.id}`}>
+                                                    <PersonCard
+                                                        person={unit.person2.person}
+                                                        personData={unit.person2}
+                                                        onClick={() => handlePersonClick(unit.person2.person.id)}
+                                                        onAddRelationship={handleOpenAddForm}
+                                                    />
+                                                </div>
+                                            </div>
+                                        );
+                                    } else {
+                                        return (
+                                            <div key={unit.id} id={unit.id}>
+                                                <div id={`person-${unit.person.person.id}`}>
+                                                    <PersonCard
+                                                        person={unit.person.person}
+                                                        personData={unit.person}
+                                                        onClick={() => handlePersonClick(unit.person.person.id)}
+                                                        onAddRelationship={handleOpenAddForm}
+                                                    />
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+                                })}
+                            </div>
+                        </div>
+                    );
+                })}
+
+                {/* SVG overlay for parent-child connecting lines */}
+                <svg
+                    style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: '100%',
+                        pointerEvents: 'none',
+                        zIndex: 1
+                    }}
+                >
+                    {parentChildConnections.map((connection, index) => {
+                        // Get DOM elements for the parent family unit and specific child person
+                        const parentUnitElement = document.getElementById(connection.parentUnit.id);
+                        const childPersonElement = document.getElementById(`person-${connection.childId}`);
+
+                        if (!parentUnitElement || !childPersonElement || !treeRef.current) {
+                            return null;
+                        }
+
+                        const treeRect = treeRef.current.getBoundingClientRect();
+                        const parentRect = parentUnitElement.getBoundingClientRect();
+                        const childRect = childPersonElement.getBoundingClientRect();
+
+                        // Calculate relative positions within the tree container
+                        const parentX = parentRect.left - treeRect.left + parentRect.width / 2;
+                        const parentY = parentRect.bottom - treeRect.top;
+                        const childX = childRect.left - treeRect.left + childRect.width / 2;
+                        const childY = childRect.top - treeRect.top;
+
+                        // Create a path from parent to child
+                        const midY = parentY + (childY - parentY) / 2;
+
+                        return (
+                            <g key={`connection-${index}`}>
+                                <path
+                                    d={`M ${parentX} ${parentY}
+                                        L ${parentX} ${midY}
+                                        L ${childX} ${midY}
+                                        L ${childX} ${childY}`}
+                                    stroke="#4A90E2"
+                                    strokeWidth="3"
+                                    fill="none"
+                                    strokeDasharray="none"
+                                />
+                                <circle
+                                    cx={childX}
+                                    cy={childY}
+                                    r="4"
+                                    fill="#4A90E2"
+                                />
+                            </g>
+                        );
+                    })}
+                </svg>
+
+                    <div style={{
+                        textAlign: 'center',
+                        marginTop: '30px',
+                        padding: '15px',
+                        backgroundColor: '#e9ecef',
+                        borderRadius: '8px',
+                        color: '#495057'
+                    }}>
+                        Click on any person to view detailed information • Drag to pan • Scroll to zoom
+                    </div>
+                </div>
+            </div>
+
+            {selectedPersonData && (
+                <PersonNode
+                    personData={selectedPersonData}
+                    onClose={() => setSelectedPersonData(null)}
+                    onUpdate={handlePersonUpdate}
                 />
             )}
+
+            {showAddForm && (
+                <div className="person-node-overlay">
+                    <div className="person-node-modal">
+                        <div className="person-node-header">
+                            <h3>Add {addFormData.relationshipType.replace('add-', '').charAt(0).toUpperCase() + addFormData.relationshipType.replace('add-', '').slice(1)}</h3>
+                            <button className="close-btn" onClick={() => setShowAddForm(false)}>
+                                <i className="fas fa-times"></i>
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleAddPersonSubmit}>
+                            <div className="person-node-content">
+                                <div className="person-edit-form">
+                                    <div className="form-group">
+                                        <label>Related To:</label>
+                                        <input
+                                            type="text"
+                                            value={`${addFormData.relatedPerson?.firstName || ''} ${addFormData.relatedPerson?.lastName || ''}`}
+                                            disabled
+                                            className="form-control"
+                                            style={{ backgroundColor: '#f8f9fa', cursor: 'not-allowed' }}
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>First Name: *</label>
+                                        <input
+                                            type="text"
+                                            name="firstName"
+                                            value={addFormData.firstName}
+                                            onChange={handleAddFormChange}
+                                            required
+                                            className="form-control"
+                                            placeholder="Enter first name"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>Last Name: *</label>
+                                        <input
+                                            type="text"
+                                            name="lastName"
+                                            value={addFormData.lastName}
+                                            onChange={handleAddFormChange}
+                                            required
+                                            className="form-control"
+                                            placeholder="Enter last name"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>Maiden Name:</label>
+                                        <input
+                                            type="text"
+                                            name="maidenName"
+                                            value={addFormData.maidenName}
+                                            onChange={handleAddFormChange}
+                                            className="form-control"
+                                            placeholder="Enter maiden name (optional)"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>Gender: *</label>
+                                        <select
+                                            name="gender"
+                                            value={addFormData.gender}
+                                            onChange={handleAddFormChange}
+                                            required
+                                            className="form-control"
+                                        >
+                                            <option value="">Select Gender</option>
+                                            <option value="male">Male</option>
+                                            <option value="female">Female</option>
+                                            <option value="other">Other</option>
+                                        </select>
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>Birth Date:</label>
+                                        <input
+                                            type="date"
+                                            name="birthDate"
+                                            value={addFormData.birthDate}
+                                            onChange={handleAddFormChange}
+                                            className="form-control"
+                                        />
+                                    </div>
+
+                                    <div className="form-group">
+                                        <label>Death Date:</label>
+                                        <input
+                                            type="date"
+                                            name="deathDate"
+                                            value={addFormData.deathDate}
+                                            onChange={handleAddFormChange}
+                                            className="form-control"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="person-node-actions">
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    onClick={() => setShowAddForm(false)}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="btn btn-primary"
+                                >
+                                    Add {addFormData.relationshipType.replace('add-', '').charAt(0).toUpperCase() + addFormData.relationshipType.replace('add-', '').slice(1)}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+// PersonCard component
+const PersonCard = ({ person, onClick, personData, onAddRelationship }) => {
+    const birthYear = person.birthDate ? new Date(person.birthDate).getFullYear() : '?';
+    const gender = person.gender ? person.gender.toLowerCase() : 'other';
+    const isMale = gender === 'male';
+    const isFemale = gender === 'female';
+    const isOther = gender === 'other';
+
+    // Format display name with maiden name
+    const getDisplayName = () => {
+        const { firstName, lastName, maidenName, hyphenateName } = person;
+
+        if (maidenName && lastName) {
+            if (hyphenateName) {
+                // Hyphenated: "First Maiden-Last"
+                return `${firstName} ${maidenName}-${lastName}`;
+            } else {
+                // Parentheses: "First (Maiden) Last"
+                return `${firstName} (${maidenName}) ${lastName}`;
+            }
+        } else if (maidenName && !lastName) {
+            // Only maiden name, no last name: "First Maiden"
+            return `${firstName} ${maidenName}`;
+        } else {
+            // Standard: "First Last"
+            return `${firstName} ${lastName}`;
+        }
+    };
+
+    const handleActionClick = (e, action) => {
+        e.stopPropagation(); // Prevent card click when clicking action buttons
+
+        if (onAddRelationship) {
+            onAddRelationship(action, person);
+        }
+    };
+
+    // Get border color based on gender
+    const getBorderColor = () => {
+        if (isMale) return '#4A90E2';
+        if (isFemale) return '#E24A90';
+        return '#9B59B6'; // Purple for other
+    };
+
+    // Get gender icon and color
+    const getGenderIcon = () => {
+        if (isMale) return '♂';
+        if (isFemale) return '♀';
+        return '⚧'; // Transgender symbol for other
+    };
+
+    const getGenderColor = () => {
+        if (isMale) return '#4A90E2';
+        if (isFemale) return '#E24A90';
+        return '#9B59B6'; // Purple for other
+    };
+
+    return (
+        <div
+            style={{
+                border: '2px solid #dee2e6',
+                padding: '15px',
+                borderRadius: '12px',
+                backgroundColor: 'white',
+                minWidth: '160px',
+                textAlign: 'center',
+                cursor: 'pointer',
+                transition: 'all 0.2s ease',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+                borderColor: getBorderColor(),
+                position: 'relative'
+            }}
+            onClick={onClick}
+            onMouseEnter={(e) => {
+                e.currentTarget.style.transform = 'translateY(-2px)';
+                e.currentTarget.style.boxShadow = '0 4px 8px rgba(0,0,0,0.15)';
+                // Show all action buttons on hover
+                const actionButtons = e.currentTarget.querySelectorAll('.action-button');
+                actionButtons.forEach(button => button.style.opacity = '1');
+            }}
+            onMouseLeave={(e) => {
+                e.currentTarget.style.transform = 'translateY(0)';
+                e.currentTarget.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
+                // Hide all action buttons when not hovering
+                const actionButtons = e.currentTarget.querySelectorAll('.action-button');
+                actionButtons.forEach(button => button.style.opacity = '0');
+            }}
+        >
+            {/* Add Parent - Top Center */}
+            <button
+                className="action-button add-parent"
+                onClick={(e) => handleActionClick(e, 'add-parent')}
+                style={{
+                    position: 'absolute',
+                    top: '-12px',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: '#8e44ad',
+                    border: '2px solid white',
+                    borderRadius: '50%',
+                    width: '24px',
+                    height: '24px',
+                    color: 'white',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    opacity: '0',
+                    transition: 'all 0.2s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                }}
+                onMouseEnter={(e) => e.target.style.background = '#732d91'}
+                onMouseLeave={(e) => e.target.style.background = '#8e44ad'}
+                title="Add Parent"
+            >
+                ⬆️
+            </button>
+
+            {/* Add Spouse - Left Center */}
+            <button
+                className="action-button add-spouse"
+                onClick={(e) => handleActionClick(e, 'add-spouse')}
+                style={{
+                    position: 'absolute',
+                    left: '-12px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: '#e74c3c',
+                    border: '2px solid white',
+                    borderRadius: '50%',
+                    width: '24px',
+                    height: '24px',
+                    color: 'white',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    opacity: '0',
+                    transition: 'all 0.2s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                }}
+                onMouseEnter={(e) => e.target.style.background = '#c0392b'}
+                onMouseLeave={(e) => e.target.style.background = '#e74c3c'}
+                title="Add Spouse"
+            >
+                ❤️
+            </button>
+
+            {/* Add Sibling - Right Center */}
+            <button
+                className="action-button add-sibling"
+                onClick={(e) => handleActionClick(e, 'add-sibling')}
+                style={{
+                    position: 'absolute',
+                    right: '-12px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: '#3498db',
+                    border: '2px solid white',
+                    borderRadius: '50%',
+                    width: '24px',
+                    height: '24px',
+                    color: 'white',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    opacity: '0',
+                    transition: 'all 0.2s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                }}
+                onMouseEnter={(e) => e.target.style.background = '#2980b9'}
+                onMouseLeave={(e) => e.target.style.background = '#3498db'}
+                title="Add Sibling"
+            >
+                👫
+            </button>
+
+            {/* Add Child - Bottom Center */}
+            <button
+                className="action-button add-child"
+                onClick={(e) => handleActionClick(e, 'add-child')}
+                style={{
+                    position: 'absolute',
+                    bottom: '-12px',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    background: '#27ae60',
+                    border: '2px solid white',
+                    borderRadius: '50%',
+                    width: '24px',
+                    height: '24px',
+                    color: 'white',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    opacity: '0',
+                    transition: 'all 0.2s ease',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                }}
+                onMouseEnter={(e) => e.target.style.background = '#229954'}
+                onMouseLeave={(e) => e.target.style.background = '#27ae60'}
+                title="Add Child"
+            >
+                ⬇️
+            </button>
+
+            {/* Gender icon */}
+            <div style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '50%',
+                backgroundColor: getGenderColor(),
+                color: 'white',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '18px',
+                fontWeight: 'bold',
+                margin: '0 auto 10px'
+            }}>
+                {getGenderIcon()}
+            </div>
+
+            <h4 style={{margin: '0 0 8px 0', color: '#2c3e50', fontSize: '16px'}}>
+                {getDisplayName()}
+            </h4>
+            <p style={{margin: '0', color: '#666', fontSize: '14px'}}>
+                {person.deathDate ? (
+                    <>
+                        {birthYear} - {new Date(person.deathDate).getFullYear()}
+                    </>
+                ) : (
+                    <>b. {birthYear}</>
+                )}
+            </p>
         </div>
     );
 };

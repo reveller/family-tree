@@ -38,17 +38,31 @@ export const AuthProvider = ({ children }) => {
     };
 
     const login = async (email, password) => {
-        const response = await authService.login({ email, password });
-        localStorage.setItem('token', response.data.token);
-        setUser(response.data.user);
-        return response.data;
+        console.log('Login attempt with:', { email, password: '***' });
+        try {
+            const response = await authService.login({ email, password });
+            console.log('Login response:', response);
+            localStorage.setItem('token', response.data.token);
+            setUser(response.data.user);
+            return response.data;
+        } catch (error) {
+            console.error('Login error in AuthContext:', error);
+            throw error;
+        }
     };
 
     const register = async (userData) => {
-        const response = await authService.register(userData);
-        localStorage.setItem('token', response.data.token);
-        setUser(response.data.user);
-        return response.data;
+        console.log('Registration attempt with data:', userData);
+        try {
+            const response = await authService.register(userData);
+            console.log('Registration response:', response);
+            localStorage.setItem('token', response.data.token);
+            setUser(response.data.user);
+            return response.data;
+        } catch (error) {
+            console.error('Registration error in AuthContext:', error);
+            throw error;
+        }
     };
 
     const logout = async () => {

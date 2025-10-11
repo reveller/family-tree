@@ -27,5 +27,29 @@ router.get('/stats', adminController.getDashboardStats);
 
 // User management
 router.get('/users', adminController.getAllUsers);
+router.post('/users', 
+    body('email').isEmail().normalizeEmail(),
+    body('password').isLength({ min: 6 }),
+    body('firstName').trim().isLength({ min: 1 }),
+    body('lastName').trim().isLength({ min: 1 }),
+    body('isAdmin').optional().isBoolean(),
+    adminController.createUser
+);
+router.put('/users/:id',
+    param('id').isUUID(),
+    body('email').optional().isEmail().normalizeEmail(),
+    body('firstName').optional().trim().isLength({ min: 1 }),
+    body('lastName').optional().trim().isLength({ min: 1 }),
+    body('isAdmin').optional().isBoolean(),
+    adminController.updateUser
+);
+router.delete('/users/:id', 
+    param('id').isUUID(), 
+    adminController.deleteUser
+);
+router.put('/users/:id/toggle-admin',
+    param('id').isUUID(),
+    adminController.toggleAdminStatus
+);
 
 module.exports = router;

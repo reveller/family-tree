@@ -27,11 +27,34 @@ const authenticate = (req, res, next) => {
 /**
  * Check if user is admin
  */
-const isAdmin = (req, res, next) => {
-    if (req.user.role !== 'admin') {
-        return res.status(403).json({ error: 'Admin access required' });
+const isAdmin = async (req, res, next) => {
+    try {
+        const driver = require('../config/database');
+        const session = driver.session();
+        
+        try {
+            const result = await session.run(
+                'MATCH (u:User {id: $userId}) RETURN u.role as role',
+                { userId: req.user.userId }
+            );
+
+            if (result.records.length === 0) {
+                return res.status(404).json({ error: 'User not found' });
+            }
+
+            const role = result.records[0].get('role');
+            if (role !== 'admin') {
+                return res.status(403).json({ error: 'Admin access required' });
+            }
+            
+            next();
+        } finally {
+            await session.close();
+        }
+    } catch (error) {
+        console.error('Admin check error:', error);
+        res.status(500).json({ error: 'Failed to verify admin status' });
     }
-    next();
 };
 
 module.exports = { authenticate, isAdmin };

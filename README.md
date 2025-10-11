@@ -68,6 +68,13 @@ npm install
 
 ### 4. Set up Neo4j database
 - Install and start Neo4j
+```$ docker run \
+    --restart always \
+    --publish=7474:7474 --publish=7687:7687 \
+    --env NEO4J_AUTH=neo4j/password123 \
+    --volume=/home/sfeltner/family-tree/family-tree/testing-data:/data \
+    neo4j:2025.08.0
+```
 - Create a new database for the project
 - Update connection details in backend/.env
 

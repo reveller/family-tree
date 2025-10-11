@@ -41,3 +41,11 @@ tmp/
 
 # Docker
 docker-compose.override.yml
+# Ignore notes with sensitive information
+s3-notes.md
+neo4j-notes.md
+frontend-notes.md
+testing-data/
+.python-version
+backend/make-admin.js
+backend/fix-relationships.js

@@ -10,6 +10,8 @@ const driver = neo4j.driver(
         maxConnectionLifetime: 3 * 60 * 60 * 1000,
         maxConnectionPoolSize: 50,
         connectionAcquisitionTimeout: 2 * 60 * 1000,
+        encrypted: false, // Disable encryption for local development
+        trust: 'TRUST_ALL_CERTIFICATES'
     }
 );
 

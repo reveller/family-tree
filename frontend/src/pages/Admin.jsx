@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { Routes, Route, Link } from 'react-router-dom';
 import { adminService } from '../services/api';
 import { toast } from 'react-toastify';
+import UserManagement from '../components/UserManagement';
 
 const AdminDashboard = () => {
     const [requests, setRequests] = useState([]);
@@ -212,7 +213,7 @@ const Admin = () => {
             <div className="admin-content">
                 <Routes>
                     <Route path="/" element={<AdminDashboard />} />
-                    <Route path="/users" element={<div>User Management (Coming Soon)</div>} />
+                    <Route path="/users" element={<UserManagement />} />
                     <Route path="/settings" element={<div>Admin Settings (Coming Soon)</div>} />
                 </Routes>
             </div>
