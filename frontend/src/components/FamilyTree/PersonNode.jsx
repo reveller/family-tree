@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import { treeService } from '../../services/tree';
 import { toast } from 'react-toastify';
+import AddPersonForm from './AddPersonForm';
 
 const PersonNode = ({ personData, onClose, onUpdate }) => {
     const [isEditing, setIsEditing] = useState(false);
@@ -19,7 +20,15 @@ const PersonNode = ({ personData, onClose, onUpdate }) => {
         deathDate: personData?.person?.deathDate || ''
     });
     const [isSaving, setIsSaving] = useState(false);
+    const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+    const [isDeleting, setIsDeleting] = useState(false);
+    const [showAddForm, setShowAddForm] = useState(false);
+    const [addFormConfig, setAddFormConfig] = useState({
+        relationshipType: '',
+        title: ''
+    });
 
+    // Early return must happen AFTER all hooks
     if (!personData) return null;
 
     const { person, relationships } = personData;
@@ -90,11 +99,51 @@ const PersonNode = ({ personData, onClose, onUpdate }) => {
         setFormData({
             firstName: person.firstName || '',
             lastName: person.lastName || '',
+            maidenName: person.maidenName || '',
+            hyphenateName: person.hyphenateName || false,
             gender: person.gender || '',
             birthDate: person.birthDate || '',
             deathDate: person.deathDate || ''
         });
         setIsEditing(false);
+    };
+
+    const handleDelete = async () => {
+        setIsDeleting(true);
+        try {
+            await treeService.deletePerson(person.id);
+            toast.success('Person deleted successfully!');
+            setShowDeleteConfirm(false);
+            if (onUpdate) {
+                onUpdate(); // Refresh the tree data
+            }
+            onClose(); // Close the modal
+        } catch (error) {
+            console.error('Error deleting person:', error);
+            toast.error('Failed to delete person: ' + (error.response?.data?.error || error.message));
+        } finally {
+            setIsDeleting(false);
+        }
+    };
+
+    const handleOpenAddForm = (relationshipType, title) => {
+        setAddFormConfig({ relationshipType, title });
+        setShowAddForm(true);
+    };
+
+    const handleAddFormSubmit = async (data) => {
+        try {
+            await treeService.addPersonWithRelationship(data);
+            toast.success(`${data.relationshipType} added successfully!`);
+            setShowAddForm(false);
+            if (onUpdate) {
+                onUpdate(); // Refresh the tree data
+            }
+        } catch (error) {
+            console.error('Error adding person:', error);
+            toast.error('Failed to add person: ' + (error.response?.data?.error || error.message));
+            throw error; // Re-throw so AddPersonForm can handle it
+        }
     };
 
     const parents = getRelationshipNames('PARENT');
@@ -262,6 +311,89 @@ const PersonNode = ({ personData, onClose, onUpdate }) => {
                                     <span>{children}</span>
                                 </div>
                             )}
+
+                            {/* Add Family Members Section */}
+                            <div style={{ marginTop: '1.5rem', paddingTop: '1.5rem', borderTop: '2px solid #ecf0f1' }}>
+                                <h4 style={{ margin: '0 0 1rem 0', color: '#2c3e50', fontSize: '1rem' }}>Add Family Members</h4>
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: '1fr 1fr',
+                                    gap: '0.75rem'
+                                }}>
+                                    <button
+                                        className="btn btn-add-action"
+                                        onClick={() => handleOpenAddForm('parent', 'Add Parent')}
+                                        style={{
+                                            backgroundColor: '#8e44ad',
+                                            color: 'white',
+                                            padding: '0.75rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            fontSize: '0.875rem',
+                                            fontWeight: '600'
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '1.25rem' }}>👆</span>
+                                        Add Parent
+                                    </button>
+                                    <button
+                                        className="btn btn-add-action"
+                                        onClick={() => handleOpenAddForm('spouse', 'Add Spouse')}
+                                        style={{
+                                            backgroundColor: '#e74c3c',
+                                            color: 'white',
+                                            padding: '0.75rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            fontSize: '0.875rem',
+                                            fontWeight: '600'
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '1.25rem' }}>💑</span>
+                                        Add Spouse
+                                    </button>
+                                    <button
+                                        className="btn btn-add-action"
+                                        onClick={() => handleOpenAddForm('sibling', 'Add Sibling')}
+                                        style={{
+                                            backgroundColor: '#3498db',
+                                            color: 'white',
+                                            padding: '0.75rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            fontSize: '0.875rem',
+                                            fontWeight: '600'
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '1.25rem' }}>👫</span>
+                                        Add Sibling
+                                    </button>
+                                    <button
+                                        className="btn btn-add-action"
+                                        onClick={() => handleOpenAddForm('child', 'Add Child')}
+                                        style={{
+                                            backgroundColor: '#27ae60',
+                                            color: 'white',
+                                            padding: '0.75rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            fontSize: '0.875rem',
+                                            fontWeight: '600'
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '1.25rem' }}>👶</span>
+                                        Add Child
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     )}
                 </div>
@@ -289,6 +421,13 @@ const PersonNode = ({ personData, onClose, onUpdate }) => {
                             <button className="btn btn-secondary" onClick={() => setIsEditing(true)}>
                                 Update
                             </button>
+                            <button
+                                className="btn btn-danger"
+                                onClick={() => setShowDeleteConfirm(true)}
+                                disabled={isDeleting}
+                            >
+                                Delete
+                            </button>
                             <button className="btn btn-primary" onClick={onClose}>
                                 Close
                             </button>
@@ -296,6 +435,51 @@ const PersonNode = ({ personData, onClose, onUpdate }) => {
                     )}
                 </div>
             </div>
+
+            {/* Delete Confirmation Dialog */}
+            {showDeleteConfirm && (
+                <div className="person-node-overlay" style={{ zIndex: 1001 }}>
+                    <div className="person-node-modal" style={{ maxWidth: '400px' }}>
+                        <div className="person-node-header" style={{ backgroundColor: '#e74c3c' }}>
+                            <h3>Confirm Delete</h3>
+                        </div>
+                        <div className="person-node-content">
+                            <p style={{ fontSize: '16px', marginBottom: '20px' }}>
+                                Are you sure you want to delete <strong>{getDisplayName(person)}</strong>?
+                            </p>
+                            <p style={{ fontSize: '14px', color: '#666' }}>
+                                This action cannot be undone.
+                            </p>
+                        </div>
+                        <div className="person-node-actions">
+                            <button
+                                className="btn btn-secondary"
+                                onClick={() => setShowDeleteConfirm(false)}
+                                disabled={isDeleting}
+                            >
+                                No
+                            </button>
+                            <button
+                                className="btn btn-danger"
+                                onClick={handleDelete}
+                                disabled={isDeleting}
+                            >
+                                {isDeleting ? 'Deleting...' : 'Yes'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Add Person Form Modal */}
+            <AddPersonForm
+                isOpen={showAddForm}
+                onClose={() => setShowAddForm(false)}
+                onSubmit={handleAddFormSubmit}
+                relationshipType={addFormConfig.relationshipType}
+                relatedPerson={person}
+                title={addFormConfig.title}
+            />
         </div>
     );
 };

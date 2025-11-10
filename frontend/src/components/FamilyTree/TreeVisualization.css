@@ -65,7 +65,9 @@
 
 .legend {
     display: flex;
-    gap: 1rem;
+    flex-direction: column;
+    gap: 0.5rem;
+    flex: 1;
 }
 
 .legend-item {
@@ -317,6 +319,15 @@
 
 .btn-secondary:hover:not(:disabled) {
     background-color: #7f8c8d;
+}
+
+.btn-danger {
+    background-color: #e74c3c;
+    color: white;
+}
+
+.btn-danger:hover:not(:disabled) {
+    background-color: #c0392b;
 }
 
 /* Person Edit Form Styles */

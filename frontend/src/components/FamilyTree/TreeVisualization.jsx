@@ -23,6 +23,9 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
         birthDate: '',
         deathDate: ''
     });
+    const [expandedSiblings, setExpandedSiblings] = useState(new Set()); // Track which people have their siblings expanded
+    const [expandedAncestors, setExpandedAncestors] = useState(new Set()); // Track which people have their ancestors expanded
+    const [visibleLineages, setVisibleLineages] = useState(new Set(['Feltner'])); // Track which family lineages are visible
     const treeRef = useRef(null);
     const containerRef = useRef(null);
 
@@ -101,6 +104,83 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
             onDataUpdate(); // Refresh the tree data
         }
         setSelectedPersonData(null); // Close the modal
+    };
+
+    // Toggle sibling expansion for a person
+    const toggleSiblingExpansion = (personId) => {
+        setExpandedSiblings(prev => {
+            const newSet = new Set(prev);
+            if (newSet.has(personId)) {
+                newSet.delete(personId);
+            } else {
+                newSet.add(personId);
+            }
+            return newSet;
+        });
+    };
+
+    // Check if a person has siblings
+    const hasSiblings = (personData) => {
+        if (!personData || !personData.relationships) return false;
+        return personData.relationships.some(r => r.type === 'SIBLING');
+    };
+
+    // Toggle ancestor expansion for a person
+    const toggleAncestorExpansion = (personId) => {
+        setExpandedAncestors(prev => {
+            const newSet = new Set(prev);
+            if (newSet.has(personId)) {
+                newSet.delete(personId);
+            } else {
+                newSet.add(personId);
+            }
+            return newSet;
+        });
+    };
+
+    // Check if a person has parents
+    const hasParents = (personData) => {
+        if (!personData || !personData.relationships) return false;
+        const result = personData.relationships.some(r => r.type === 'CHILD');
+
+        // Debug logging for Dawn and Jennie
+        if (personData.person && (personData.person.firstName === 'Dawn' || personData.person.firstName === 'Jennie')) {
+            console.log(`hasParents for ${personData.person.firstName}:`, result,
+                'Parent relationships:', personData.relationships.filter(r => r.type === 'CHILD').map(r => r.person.firstName));
+        }
+
+        return result;
+    };
+
+    // Get ancestors up to N generations - will be redefined with filtered data
+    const getAncestors = (personData, generations = 2, dataSource = treeData) => {
+        const ancestors = [];
+        const visited = new Set();
+
+        const collectAncestors = (data, currentGen) => {
+            if (currentGen > generations || !data || visited.has(data.person.id)) return;
+            visited.add(data.person.id);
+
+            const parents = data.relationships.filter(r => r.type === 'CHILD');
+
+            if (parents.length > 0) {
+                const parentLevel = [];
+                parents.forEach(parentRel => {
+                    const parentData = dataSource.find(p => p.person.id === parentRel.person.id);
+                    if (parentData) {
+                        parentLevel.push(parentData);
+                        collectAncestors(parentData, currentGen + 1);
+                    }
+                });
+
+                if (parentLevel.length > 0) {
+                    ancestors.push({ generation: currentGen, people: parentLevel });
+                }
+            }
+        };
+
+        collectAncestors(personData, 1);
+        return ancestors;
     };
 
     // Function to open add person form
@@ -308,15 +388,19 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                 children.forEach(child => {
                     const childId = child.person.id;
 
+                    // Only process if child exists in our dataset
+                    if (!personDataMap.has(childId)) return;
+
                     // If child hasn't been assigned yet, or if this would be a higher generation
                     if (!personGenerations.has(childId)) {
                         personGenerations.set(childId, currentGen + 1);
                         queue.push(childId);
                     } else {
-                        // Take the max generation (in case child has multiple parents)
+                        // Take the min generation (children should be at earliest possible generation)
                         const existingGen = personGenerations.get(childId);
-                        if (currentGen + 1 > existingGen) {
+                        if (currentGen + 1 < existingGen) {
                             personGenerations.set(childId, currentGen + 1);
+                            queue.push(childId); // Re-queue to update their descendants
                         }
                     }
                 });
@@ -325,8 +409,12 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                 const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
                 spouses.forEach(spouse => {
                     const spouseId = spouse.person.id;
+                    // Only process if spouse exists in our dataset
+                    if (!personDataMap.has(spouseId)) return;
+
                     if (!personGenerations.has(spouseId)) {
                         personGenerations.set(spouseId, currentGen);
+                        queue.push(spouseId); // Add spouse to queue to process their children
                     }
                 });
             }
@@ -334,8 +422,10 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
             // Handle any remaining unassigned people by working backwards from their children
             // This handles cases like Mark (parent of Jennie) who wasn't reached in the forward BFS
             let changed = true;
-            while (changed) {
+            let iterations = 0;
+            while (changed && iterations < 10) {
                 changed = false;
+                iterations++;
                 data.forEach(personData => {
                     if (!personGenerations.has(personData.person.id)) {
                         // This person hasn't been assigned yet
@@ -356,8 +446,35 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
 
                             if (hasAssignedChild) {
                                 // Parent should be one generation before earliest child
-                                personGenerations.set(personData.person.id, minChildGen - 1);
+                                const parentGen = minChildGen - 1;
+                                personGenerations.set(personData.person.id, parentGen);
+                                console.log(`Backward assignment: ${personData.person.firstName} ${personData.person.lastName} -> Generation ${parentGen} (child in Gen ${minChildGen})`);
                                 changed = true;
+
+                                // Also assign spouse to same generation
+                                const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+                                spouses.forEach(spouse => {
+                                    if (!personGenerations.has(spouse.person.id)) {
+                                        personGenerations.set(spouse.person.id, parentGen);
+                                        console.log(`Assigning spouse ${spouse.person.firstName} ${spouse.person.lastName} -> Generation ${parentGen}`);
+                                    }
+                                });
+
+                                // Now process this parent's OTHER children who may not have been assigned yet
+                                children.forEach(child => {
+                                    const childPersonData = personDataMap.get(child.person.id);
+                                    if (childPersonData) {
+                                        // Check if this child has siblings (other children of same parent) who need assignment
+                                        const childSiblings = childPersonData.relationships.filter(r => r.type === 'SIBLING');
+                                        childSiblings.forEach(sibling => {
+                                            if (!personGenerations.has(sibling.person.id)) {
+                                                personGenerations.set(sibling.person.id, minChildGen);
+                                                console.log(`Assigning sibling ${sibling.person.firstName} ${sibling.person.lastName} -> Generation ${minChildGen}`);
+                                                changed = true;
+                                            }
+                                        });
+                                    }
+                                });
                             }
                         }
                     }
@@ -367,6 +484,7 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
             // Final fallback for any truly orphaned nodes
             data.forEach(personData => {
                 if (!personGenerations.has(personData.person.id)) {
+                    console.log(`ORPHANED NODE: ${personData.person.firstName} ${personData.person.lastName} - assigning to Generation 1`);
                     personGenerations.set(personData.person.id, 1);
                 }
             });
@@ -396,13 +514,16 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                     processed.add(personData.person.id);
                     processed.add(spouse.person.id);
 
+                    // Find spouse's full data to preserve their relationships
+                    const spouseFullData = data.find(p => p.person.id === spouse.person.id);
+
                     // Create family unit with spouse data from relationship
                     const familyUnit = {
                         type: 'family',
                         person1: personData,
-                        person2: {
+                        person2: spouseFullData || {
                             person: spouse.person,
-                            relationships: [] // Spouse data from relationship doesn't need relationships
+                            relationships: [] // Fallback if spouse data not found
                         },
                         id: `family-${generation}-${generations[generation].length}`
                     };
@@ -458,17 +579,290 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
         return connections;
     };
 
-    const { generations, familyUnits } = organizeByGeneration(treeData);
-    const generationKeys = Object.keys(generations).sort((a, b) => parseInt(a) - parseInt(b));
-    const parentChildConnections = findParentChildConnections(treeData, familyUnits);
+    // Assign lineage colors based on root family units
+    const assignLineageColors = (data, generations, familyUnits) => {
+        const lineageColors = new Map(); // personId -> color
+        const rootColors = ['#4A90E2', '#E74C3C', '#27AE60', '#9B59B6', '#F39C12', '#1ABC9C', '#E67E22', '#3498DB'];
+        let colorIndex = 0;
 
-    // Debug logging
-    console.log('TreeVisualization Debug:', {
-        treeData: treeData,
-        generations: generations,
-        generationKeys: generationKeys,
-        familyUnits: familyUnits
-    });
+        // Find all root people (those with no parents who aren't married into another family)
+        const rootPeople = data.filter(personData => {
+            const parents = personData.relationships.filter(r => r.type === 'CHILD');
+            if (parents.length > 0) return false; // Has parents, not a root
+
+            // Check if this person married into a family (their spouse has parents)
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+            for (const spouseRel of spouses) {
+                const spouseData = data.find(d => d.person.id === spouseRel.person.id);
+                if (spouseData) {
+                    const spouseParents = spouseData.relationships.filter(r => r.type === 'CHILD');
+                    if (spouseParents.length > 0) {
+                        // Spouse has parents, so this person married into that family
+                        return false;
+                    }
+                }
+            }
+
+            return true; // No parents and didn't marry into a family
+        });
+
+        console.log('Root people (no parents, not married in):', rootPeople.map(p => `${p.person.firstName} ${p.person.lastName}`));
+
+        // Group root people into family units
+        const processedRoots = new Set();
+        const rootFamilies = [];
+
+        rootPeople.forEach(personData => {
+            if (processedRoots.has(personData.person.id)) return;
+
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+
+            if (spouses.length > 0) {
+                // Check if spouse is also a root
+                const spouseData = rootPeople.find(p => p.person.id === spouses[0].person.id);
+                if (spouseData) {
+                    // Both are roots - create family unit
+                    rootFamilies.push({
+                        type: 'family',
+                        person1: personData,
+                        person2: spouseData
+                    });
+                    processedRoots.add(personData.person.id);
+                    processedRoots.add(spouseData.person.id);
+                } else {
+                    // Only this person is a root (married into another family)
+                    rootFamilies.push({
+                        type: 'single',
+                        person: personData
+                    });
+                    processedRoots.add(personData.person.id);
+                }
+            } else {
+                // Single root person
+                rootFamilies.push({
+                    type: 'single',
+                    person: personData
+                });
+                processedRoots.add(personData.person.id);
+            }
+        });
+
+        rootFamilies.forEach(unit => {
+            const color = rootColors[colorIndex % rootColors.length];
+            colorIndex++;
+
+            // Assign color to this root family unit
+            if (unit.type === 'family') {
+                lineageColors.set(unit.person1.person.id, color);
+                lineageColors.set(unit.person2.person.id, color);
+            } else {
+                lineageColors.set(unit.person.person.id, color);
+            }
+        });
+
+        // BFS to propagate colors down to descendants
+        const queue = [];
+
+        // Start with all root families
+        rootFamilies.forEach(unit => {
+            if (unit.type === 'family') {
+                queue.push(unit.person1.person.id);
+                queue.push(unit.person2.person.id);
+            } else {
+                queue.push(unit.person.person.id);
+            }
+        });
+
+        const visited = new Set();
+
+        while (queue.length > 0) {
+            const personId = queue.shift();
+
+            if (visited.has(personId)) continue;
+            visited.add(personId);
+
+            const parentColor = lineageColors.get(personId);
+            if (!parentColor) continue;
+
+            // Find this person's data
+            const personData = data.find(d => d.person.id === personId);
+            if (!personData) continue;
+
+            // Propagate color to all children
+            const children = personData.relationships.filter(r => r.type === 'PARENT');
+            children.forEach(child => {
+                if (!lineageColors.has(child.person.id)) {
+                    lineageColors.set(child.person.id, parentColor);
+                    queue.push(child.person.id);
+                }
+            });
+
+            // Also propagate to spouse if they don't have a color yet
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+            spouses.forEach(spouse => {
+                if (!lineageColors.has(spouse.person.id)) {
+                    lineageColors.set(spouse.person.id, parentColor);
+                    queue.push(spouse.person.id);
+                }
+            });
+        }
+
+        return lineageColors;
+    };
+
+    // Filter to show selected lineages (and their spouses)
+    const filterByLineages = (data, lineageNames) => {
+        if (lineageNames.size === 0) return data; // Show all if no filter
+
+        const includedPeople = new Set();
+
+        // For each lineage name, find roots and trace descendants
+        lineageNames.forEach(lineageName => {
+            // Find all people with this lastName who have no parents (true roots)
+            const lineageRoots = data.filter(p =>
+                p.person.lastName === lineageName &&
+                !p.relationships.some(r => r.type === 'CHILD')
+            );
+
+            // If no roots found, try to find any person with this name and work up to their root
+            let rootsToUse = lineageRoots;
+
+            if (rootsToUse.length === 0) {
+                const anyPerson = data.find(p => p.person.lastName === lineageName);
+                if (!anyPerson) return; // No people with this name
+
+                // Work up to find their root ancestor
+                let current = anyPerson;
+                while (true) {
+                    const parents = current.relationships.filter(r => r.type === 'CHILD');
+                    if (parents.length === 0) {
+                        rootsToUse = [current];
+                        break;
+                    }
+                    const parentData = data.find(p => p.person.id === parents[0].person.id);
+                    if (!parentData) {
+                        rootsToUse = [current];
+                        break;
+                    }
+                    current = parentData;
+                }
+            }
+
+            // BFS to add all descendants and spouses
+            const queue = rootsToUse.map(r => r.person.id);
+
+            while (queue.length > 0) {
+                const personId = queue.shift();
+                if (includedPeople.has(personId)) continue;
+
+                includedPeople.add(personId);
+                const personData = data.find(p => p.person.id === personId);
+
+                if (personData) {
+                    // Add children
+                    personData.relationships
+                        .filter(r => r.type === 'PARENT')
+                        .forEach(child => queue.push(child.person.id));
+
+                    // Add spouses
+                    personData.relationships
+                        .filter(r => r.type === 'SPOUSE')
+                        .forEach(spouse => queue.push(spouse.person.id));
+                }
+            }
+        });
+
+        return data.filter(p => includedPeople.has(p.person.id));
+    };
+
+    const filteredData = filterByLineages(treeData, visibleLineages);
+
+    // Debug: Check Dawn and Jennie's relationships
+    const dawnData = filteredData.find(p => p.person.firstName === 'Dawn');
+    const jennieData = filteredData.find(p => p.person.firstName === 'Jennie');
+    if (dawnData) {
+        console.log('Dawn in filtered data:', dawnData.person.firstName, dawnData.person.lastName,
+            'Parent rels:', dawnData.relationships.filter(r => r.type === 'CHILD').map(r => `${r.person.firstName} ${r.person.lastName}`));
+    }
+    if (jennieData) {
+        console.log('Jennie in filtered data:', jennieData.person.firstName, jennieData.person.lastName,
+            'Parent rels:', jennieData.relationships.filter(r => r.type === 'CHILD').map(r => `${r.person.firstName} ${r.person.lastName}`));
+    }
+
+    // Keep original relationships intact - we'll need them for ancestor expansion
+    // But we still need to track which people are currently displayed for filtering duplicate ancestors
+    const filteredIds = new Set(filteredData.map(p => p.person.id));
+    const cleanedFilteredData = filteredData; // No longer cleaning relationships!
+
+    // Now organize the filtered data (which will use the same generation logic but only on Feltner lineage)
+    const { generations, familyUnits } = organizeByGeneration(cleanedFilteredData);
+    const generationKeys = Object.keys(generations).sort((a, b) => parseInt(a) - parseInt(b));
+    const lineageColors = assignLineageColors(cleanedFilteredData, generations, familyUnits);
+    const parentChildConnections = findParentChildConnections(cleanedFilteredData, familyUnits);
+
+    // Build legend data for root families
+    const buildLineageLegend = () => {
+        // Find all root people (those with no parents who aren't married into another family)
+        const rootPeople = cleanedFilteredData.filter(personData => {
+            const parents = personData.relationships.filter(r => r.type === 'CHILD');
+            if (parents.length > 0) return false; // Has parents, not a root
+
+            // Check if this person married into a family (their spouse has parents)
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+            for (const spouseRel of spouses) {
+                const spouseData = cleanedFilteredData.find(d => d.person.id === spouseRel.person.id);
+                if (spouseData) {
+                    const spouseParents = spouseData.relationships.filter(r => r.type === 'CHILD');
+                    if (spouseParents.length > 0) {
+                        // Spouse has parents, so this person married into that family
+                        return false;
+                    }
+                }
+            }
+
+            return true; // No parents and didn't marry into a family
+        });
+
+        // Group root people into family units
+        const processedRoots = new Set();
+        const legend = [];
+        const usedColors = new Set();
+
+        rootPeople.forEach(personData => {
+            if (processedRoots.has(personData.person.id)) return;
+
+            const spouses = personData.relationships.filter(r => r.type === 'SPOUSE');
+            const color = lineageColors.get(personData.person.id);
+
+            if (!color || usedColors.has(color)) return;
+            usedColors.add(color);
+
+            if (spouses.length > 0) {
+                // Check if spouse is also a root
+                const spouseData = rootPeople.find(p => p.person.id === spouses[0].person.id);
+                if (spouseData) {
+                    // Both are roots - create family label
+                    const name1 = personData.person.firstName;
+                    const name2 = spouseData.person.firstName;
+                    legend.push({ color, label: `${name1} & ${name2} Family` });
+                    processedRoots.add(personData.person.id);
+                    processedRoots.add(spouseData.person.id);
+                } else {
+                    // Only this person is a root
+                    legend.push({ color, label: `${personData.person.firstName} Family` });
+                    processedRoots.add(personData.person.id);
+                }
+            } else {
+                // Single root person
+                legend.push({ color, label: `${personData.person.firstName} Family` });
+                processedRoots.add(personData.person.id);
+            }
+        });
+
+        return legend;
+    };
+
+    const lineageLegend = buildLineageLegend();
 
     return (
         <div className="tree-visualization">
@@ -486,15 +880,29 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                     <span className="zoom-level">{Math.round(scale * 100)}%</span>
                 </div>
                 <div className="legend">
-                    <span className="legend-item">
-                        <span className="legend-color male"></span> Male
-                    </span>
-                    <span className="legend-item">
-                        <span className="legend-color female"></span> Female
-                    </span>
-                    <span className="legend-item">
-                        <span className="legend-color other"></span> Other
-                    </span>
+                    <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span style={{ fontWeight: '600', fontSize: '0.875rem', color: '#2c3e50' }}>Gender:</span>
+                        <span className="legend-item">
+                            <span className="legend-color male"></span> Male
+                        </span>
+                        <span className="legend-item">
+                            <span className="legend-color female"></span> Female
+                        </span>
+                        <span className="legend-item">
+                            <span className="legend-color other"></span> Other
+                        </span>
+                    </div>
+                    {lineageLegend.length > 1 && (
+                        <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center', marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid #dee2e6' }}>
+                            <span style={{ fontWeight: '600', fontSize: '0.875rem', color: '#2c3e50' }}>Family Lines:</span>
+                            {lineageLegend.map((item, index) => (
+                                <span key={index} className="legend-item">
+                                    <span className="legend-color" style={{ backgroundColor: item.color, border: '2px solid #fff', boxShadow: '0 1px 3px rgba(0,0,0,0.2)' }}></span>
+                                    {item.label}
+                                </span>
+                            ))}
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -526,7 +934,7 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                     }}
                 >
                 <h3 style={{textAlign: 'center', marginBottom: '40px', color: '#2c3e50'}}>
-                    Family Tree ({treeData.length} people) - Generational Layout Active
+                    Family Tree ({cleanedFilteredData.length} people) - Generational Layout Active
                 </h3>
 
                 {/* Generations */}
@@ -559,75 +967,323 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                             }}>
                                 {generation.map((unit, unitIndex) => {
                                     if (unit.type === 'family') {
+                                        // Check if either person in family has ancestors expanded
+                                        // Filter out ancestors already displayed in main tree
+                                        const getFilteredAncestors = (personData) => {
+                                            const allAncestors = getAncestors(personData, 2, treeData);
+
+                                            // Get all person IDs already displayed in main generations
+                                            const displayedIds = new Set();
+                                            Object.values(generations).forEach(gen => {
+                                                gen.forEach(u => {
+                                                    if (u.type === 'family') {
+                                                        displayedIds.add(u.person1.person.id);
+                                                        displayedIds.add(u.person2.person.id);
+                                                    } else {
+                                                        displayedIds.add(u.person.person.id);
+                                                    }
+                                                });
+                                            });
+                                            console.log('displayedIds:', Array.from(displayedIds));
+
+                                            // Filter out levels where all people are already displayed
+                                            const filtered = allAncestors.filter(level =>
+                                                level.people.some(p => !displayedIds.has(p.person.id))
+                                            ).map(level => ({
+                                                ...level,
+                                                people: level.people.filter(p => !displayedIds.has(p.person.id))
+                                            }));
+                                            return filtered;
+                                        };
+
+                                        const person1Ancestors = expandedAncestors.has(unit.person1.person.id) ? getFilteredAncestors(unit.person1) : [];
+                                        const person2Ancestors = expandedAncestors.has(unit.person2.person.id) ? getFilteredAncestors(unit.person2) : [];
+
                                         return (
-                                            <div key={unit.id} id={unit.id} style={{
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: '20px',
-                                                padding: '15px',
-                                                backgroundColor: '#fff5f5',
-                                                borderRadius: '12px',
-                                                border: '2px solid #ffebee'
-                                            }}>
-                                                <div id={`person-${unit.person1.person.id}`}>
-                                                    <PersonCard
-                                                        person={unit.person1.person}
-                                                        personData={unit.person1}
-                                                        onClick={() => handlePersonClick(unit.person1.person.id)}
-                                                        onAddRelationship={handleOpenAddForm}
-                                                    />
-                                                </div>
+                                            <div key={unit.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '40px' }}>
+                                                {/* Display person1's ancestors above if expanded */}
+                                                {person1Ancestors.length > 0 && (
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '30px', alignItems: 'center' }}>
+                                                        {person1Ancestors.reverse().map((ancestorLevel, idx) => (
+                                                            <div key={idx} style={{ display: 'flex', gap: '20px', justifyContent: 'center' }}>
+                                                                {ancestorLevel.people.map(ancestorData => {
+                                                                    const ancestorSpouse = ancestorData.relationships.find(r => r.type === 'SPOUSE');
+                                                                    const spouseData = ancestorSpouse ? treeData.find(p => p.person.id === ancestorSpouse.person.id) : null;
 
-                                                <div style={{
-                                                    display: 'flex',
-                                                    flexDirection: 'column',
-                                                    alignItems: 'center',
-                                                    gap: '5px'
-                                                }}>
-                                                    <div style={{
-                                                        width: '30px',
-                                                        height: '4px',
-                                                        backgroundColor: '#E74C3C',
-                                                        borderRadius: '2px'
-                                                    }}></div>
-                                                    <div style={{
-                                                        backgroundColor: '#E74C3C',
-                                                        color: 'white',
-                                                        fontSize: '12px',
-                                                        padding: '3px 6px',
-                                                        borderRadius: '8px',
-                                                        fontWeight: 'bold'
-                                                    }}>
-                                                        ❤️
+                                                                    if (spouseData) {
+                                                                        return (
+                                                                            <div key={ancestorData.person.id} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                                <PersonCard
+                                                                                    person={ancestorData.person}
+                                                                                    personData={ancestorData}
+                                                                                    onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                    hasParents={hasParents(ancestorData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                                <div style={{ fontSize: '16px' }}>❤️</div>
+                                                                                <PersonCard
+                                                                                    person={spouseData.person}
+                                                                                    personData={spouseData}
+                                                                                    onClick={() => handlePersonClick(spouseData.person.id)}
+                                                                                    hasParents={hasParents(spouseData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(spouseData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                            </div>
+                                                                        );
+                                                                    } else {
+                                                                        return (
+                                                                            <PersonCard
+                                                                                key={ancestorData.person.id}
+                                                                                person={ancestorData.person}
+                                                                                personData={ancestorData}
+                                                                                onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                hasParents={hasParents(ancestorData)}
+                                                                                isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                onToggleAncestors={toggleAncestorExpansion}
+                                                                            />
+                                                                        );
+                                                                    }
+                                                                })}
+                                                            </div>
+                                                        ))}
+                                                        {/* Connecting line down */}
+                                                        <div style={{ width: '2px', height: '30px', backgroundColor: '#27ae60' }}></div>
                                                     </div>
-                                                    <div style={{
-                                                        width: '30px',
-                                                        height: '4px',
-                                                        backgroundColor: '#E74C3C',
-                                                        borderRadius: '2px'
-                                                    }}></div>
-                                                </div>
+                                                )}
 
-                                                <div id={`person-${unit.person2.person.id}`}>
-                                                    <PersonCard
-                                                        person={unit.person2.person}
-                                                        personData={unit.person2}
-                                                        onClick={() => handlePersonClick(unit.person2.person.id)}
-                                                        onAddRelationship={handleOpenAddForm}
-                                                    />
+                                                {/* Display person2's ancestors above if expanded */}
+                                                {person2Ancestors.length > 0 && (
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '30px', alignItems: 'center' }}>
+                                                        {person2Ancestors.reverse().map((ancestorLevel, idx) => (
+                                                            <div key={idx} style={{ display: 'flex', gap: '20px', justifyContent: 'center' }}>
+                                                                {ancestorLevel.people.map(ancestorData => {
+                                                                    const ancestorSpouse = ancestorData.relationships.find(r => r.type === 'SPOUSE');
+                                                                    const spouseData = ancestorSpouse ? treeData.find(p => p.person.id === ancestorSpouse.person.id) : null;
+
+                                                                    if (spouseData) {
+                                                                        return (
+                                                                            <div key={ancestorData.person.id} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                                <PersonCard
+                                                                                    person={ancestorData.person}
+                                                                                    personData={ancestorData}
+                                                                                    onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                    hasParents={hasParents(ancestorData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                                <div style={{ fontSize: '16px' }}>❤️</div>
+                                                                                <PersonCard
+                                                                                    person={spouseData.person}
+                                                                                    personData={spouseData}
+                                                                                    onClick={() => handlePersonClick(spouseData.person.id)}
+                                                                                    hasParents={hasParents(spouseData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(spouseData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                            </div>
+                                                                        );
+                                                                    } else {
+                                                                        return (
+                                                                            <PersonCard
+                                                                                key={ancestorData.person.id}
+                                                                                person={ancestorData.person}
+                                                                                personData={ancestorData}
+                                                                                onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                hasParents={hasParents(ancestorData)}
+                                                                                isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                onToggleAncestors={toggleAncestorExpansion}
+                                                                            />
+                                                                        );
+                                                                    }
+                                                                })}
+                                                            </div>
+                                                        ))}
+                                                        {/* Connecting line down */}
+                                                        <div style={{ width: '2px', height: '30px', backgroundColor: '#27ae60' }}></div>
+                                                    </div>
+                                                )}
+
+                                                {/* Main family unit */}
+                                                <div id={unit.id} style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '20px',
+                                                    padding: '15px',
+                                                    backgroundColor: '#fff5f5',
+                                                    borderRadius: '12px',
+                                                    border: '2px solid #ffebee'
+                                                }}>
+                                                    <div id={`person-${unit.person1.person.id}`}>
+                                                        <PersonCard
+                                                            person={unit.person1.person}
+                                                            personData={unit.person1}
+                                                            onClick={() => handlePersonClick(unit.person1.person.id)}
+                                                            onAddRelationship={handleOpenAddForm}
+                                                            hasSiblings={hasSiblings(unit.person1)}
+                                                            isExpanded={expandedSiblings.has(unit.person1.person.id)}
+                                                            onToggleSiblings={toggleSiblingExpansion}
+                                                            isLeftPerson={true}
+                                                            hasParents={hasParents(unit.person1)}
+                                                            isAncestorsExpanded={expandedAncestors.has(unit.person1.person.id)}
+                                                            onToggleAncestors={toggleAncestorExpansion}
+                                                        />
+                                                    </div>
+
+                                                    <div style={{
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        alignItems: 'center',
+                                                        gap: '5px'
+                                                    }}>
+                                                        <div style={{
+                                                            width: '30px',
+                                                            height: '4px',
+                                                            backgroundColor: '#E74C3C',
+                                                            borderRadius: '2px'
+                                                        }}></div>
+                                                        <div style={{
+                                                            backgroundColor: '#E74C3C',
+                                                            color: 'white',
+                                                            fontSize: '12px',
+                                                            padding: '3px 6px',
+                                                            borderRadius: '8px',
+                                                            fontWeight: 'bold'
+                                                        }}>
+                                                            ❤️
+                                                        </div>
+                                                        <div style={{
+                                                            width: '30px',
+                                                            height: '4px',
+                                                            backgroundColor: '#E74C3C',
+                                                            borderRadius: '2px'
+                                                        }}></div>
+                                                    </div>
+
+                                                    <div id={`person-${unit.person2.person.id}`}>
+                                                        <PersonCard
+                                                            person={unit.person2.person}
+                                                            personData={unit.person2}
+                                                            onClick={() => handlePersonClick(unit.person2.person.id)}
+                                                            onAddRelationship={handleOpenAddForm}
+                                                            hasSiblings={hasSiblings(unit.person2)}
+                                                            isExpanded={expandedSiblings.has(unit.person2.person.id)}
+                                                            onToggleSiblings={toggleSiblingExpansion}
+                                                            isLeftPerson={false}
+                                                            hasParents={hasParents(unit.person2)}
+                                                            isAncestorsExpanded={expandedAncestors.has(unit.person2.person.id)}
+                                                            onToggleAncestors={toggleAncestorExpansion}
+                                                        />
+                                                    </div>
                                                 </div>
                                             </div>
                                         );
                                     } else {
+                                        // Single person
+                                        // Filter out ancestors already displayed in main tree
+                                        const getFilteredAncestors = (personData) => {
+                                            const allAncestors = getAncestors(personData, 2, treeData);
+                                            // Get all person IDs already displayed in main generations
+                                            const displayedIds = new Set();
+                                            Object.values(generations).forEach(gen => {
+                                                gen.forEach(u => {
+                                                    if (u.type === 'family') {
+                                                        displayedIds.add(u.person1.person.id);
+                                                        displayedIds.add(u.person2.person.id);
+                                                    } else {
+                                                        displayedIds.add(u.person.person.id);
+                                                    }
+                                                });
+                                            });
+
+                                            // Filter out levels where all people are already displayed
+                                            return allAncestors.filter(level =>
+                                                level.people.some(p => !displayedIds.has(p.person.id))
+                                            ).map(level => ({
+                                                ...level,
+                                                people: level.people.filter(p => !displayedIds.has(p.person.id))
+                                            }));
+                                        };
+
+                                        const personAncestors = expandedAncestors.has(unit.person.person.id) ? getFilteredAncestors(unit.person) : [];
+
+                                        // Debug logging for Jennie
+                                        if (unit.person.person.firstName === 'Jennie') {
+                                            console.log('Jennie ancestors:', personAncestors);
+                                        }
+
                                         return (
-                                            <div key={unit.id} id={unit.id}>
-                                                <div id={`person-${unit.person.person.id}`}>
-                                                    <PersonCard
-                                                        person={unit.person.person}
-                                                        personData={unit.person}
-                                                        onClick={() => handlePersonClick(unit.person.person.id)}
-                                                        onAddRelationship={handleOpenAddForm}
-                                                    />
+                                            <div key={unit.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '40px' }}>
+                                                {/* Display ancestors above if expanded */}
+                                                {personAncestors.length > 0 && (
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '30px', alignItems: 'center' }}>
+                                                        {personAncestors.reverse().map((ancestorLevel, idx) => (
+                                                            <div key={idx} style={{ display: 'flex', gap: '20px', justifyContent: 'center' }}>
+                                                                {ancestorLevel.people.map(ancestorData => {
+                                                                    const ancestorSpouse = ancestorData.relationships.find(r => r.type === 'SPOUSE');
+                                                                    const spouseData = ancestorSpouse ? treeData.find(p => p.person.id === ancestorSpouse.person.id) : null;
+
+                                                                    if (spouseData) {
+                                                                        return (
+                                                                            <div key={ancestorData.person.id} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                                <PersonCard
+                                                                                    person={ancestorData.person}
+                                                                                    personData={ancestorData}
+                                                                                    onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                    hasParents={hasParents(ancestorData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                                <div style={{ fontSize: '16px' }}>❤️</div>
+                                                                                <PersonCard
+                                                                                    person={spouseData.person}
+                                                                                    personData={spouseData}
+                                                                                    onClick={() => handlePersonClick(spouseData.person.id)}
+                                                                                    hasParents={hasParents(spouseData)}
+                                                                                    isAncestorsExpanded={expandedAncestors.has(spouseData.person.id)}
+                                                                                    onToggleAncestors={toggleAncestorExpansion}
+                                                                                />
+                                                                            </div>
+                                                                        );
+                                                                    } else {
+                                                                        return (
+                                                                            <PersonCard
+                                                                                key={ancestorData.person.id}
+                                                                                person={ancestorData.person}
+                                                                                personData={ancestorData}
+                                                                                onClick={() => handlePersonClick(ancestorData.person.id)}
+                                                                                hasParents={hasParents(ancestorData)}
+                                                                                isAncestorsExpanded={expandedAncestors.has(ancestorData.person.id)}
+                                                                                onToggleAncestors={toggleAncestorExpansion}
+                                                                            />
+                                                                        );
+                                                                    }
+                                                                })}
+                                                            </div>
+                                                        ))}
+                                                        {/* Connecting line down */}
+                                                        <div style={{ width: '2px', height: '30px', backgroundColor: '#27ae60' }}></div>
+                                                    </div>
+                                                )}
+
+                                                {/* Main person */}
+                                                <div id={unit.id}>
+                                                    <div id={`person-${unit.person.person.id}`}>
+                                                        <PersonCard
+                                                            person={unit.person.person}
+                                                            personData={unit.person}
+                                                            onClick={() => handlePersonClick(unit.person.person.id)}
+                                                            onAddRelationship={handleOpenAddForm}
+                                                            hasSiblings={hasSiblings(unit.person)}
+                                                            isExpanded={expandedSiblings.has(unit.person.person.id)}
+                                                            onToggleSiblings={toggleSiblingExpansion}
+                                                            isLeftPerson={true}
+                                                            hasParents={hasParents(unit.person)}
+                                                            isAncestorsExpanded={expandedAncestors.has(unit.person.person.id)}
+                                                            onToggleAncestors={toggleAncestorExpansion}
+                                                        />
+                                                    </div>
                                                 </div>
                                             </div>
                                         );
@@ -669,8 +1325,44 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                         const childX = childRect.left - treeRect.left + childRect.width / 2;
                         const childY = childRect.top - treeRect.top;
 
-                        // Create a path from parent to child
-                        const midY = parentY + (childY - parentY) / 2;
+                        // Calculate the default midpoint
+                        let midY = parentY + (childY - parentY) / 2;
+
+                        // Detect overlapping horizontal segments and offset vertically
+                        for (let i = 0; i < index; i++) {
+                            const prevConnection = parentChildConnections[i];
+                            const prevParentElement = document.getElementById(prevConnection.parentUnit.id);
+                            const prevChildElement = document.getElementById(`person-${prevConnection.childId}`);
+
+                            if (prevParentElement && prevChildElement) {
+                                const prevParentRect = prevParentElement.getBoundingClientRect();
+                                const prevChildRect = prevChildElement.getBoundingClientRect();
+                                const prevParentX = prevParentRect.left - treeRect.left + prevParentRect.width / 2;
+                                const prevParentY = prevParentRect.bottom - treeRect.top;
+                                const prevChildX = prevChildRect.left - treeRect.left + prevChildRect.width / 2;
+                                const prevChildY = prevChildRect.top - treeRect.top;
+                                const prevMidY = prevParentY + (prevChildY - prevParentY) / 2;
+
+                                // Check if horizontal segments would overlap
+                                // Two horizontal segments overlap if they're at the same Y level and their X ranges intersect
+                                if (Math.abs(midY - prevMidY) < 5) { // Same Y level (within 5px)
+                                    // Calculate X ranges for both horizontal segments
+                                    const currentMinX = Math.min(parentX, childX);
+                                    const currentMaxX = Math.max(parentX, childX);
+                                    const prevMinX = Math.min(prevParentX, prevChildX);
+                                    const prevMaxX = Math.max(prevParentX, prevChildX);
+
+                                    // Check if X ranges overlap
+                                    if (currentMinX <= prevMaxX && currentMaxX >= prevMinX) {
+                                        // Overlap detected! Offset this line's midY
+                                        midY = prevMidY + 15; // Offset by 15 pixels
+                                    }
+                                }
+                            }
+                        }
+
+                        // Get lineage color for this connection
+                        const lineageColor = lineageColors.get(connection.parentId) || '#4A90E2';
 
                         return (
                             <g key={`connection-${index}`}>
@@ -679,7 +1371,7 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                                         L ${parentX} ${midY}
                                         L ${childX} ${midY}
                                         L ${childX} ${childY}`}
-                                    stroke="#4A90E2"
+                                    stroke={lineageColor}
                                     strokeWidth="3"
                                     fill="none"
                                     strokeDasharray="none"
@@ -688,7 +1380,7 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
                                     cx={childX}
                                     cy={childY}
                                     r="4"
-                                    fill="#4A90E2"
+                                    fill={lineageColor}
                                 />
                             </g>
                         );
@@ -842,7 +1534,7 @@ const TreeVisualization = ({ treeData, onDataUpdate }) => {
 };
 
 // PersonCard component
-const PersonCard = ({ person, onClick, personData, onAddRelationship }) => {
+const PersonCard = ({ person, onClick, personData, onAddRelationship, hasSiblings, isExpanded, onToggleSiblings, isLeftPerson, hasParents, isAncestorsExpanded, onToggleAncestors }) => {
     const birthYear = person.birthDate ? new Date(person.birthDate).getFullYear() : '?';
     const gender = person.gender ? person.gender.toLowerCase() : 'other';
     const isMale = gender === 'male';
@@ -917,142 +1609,12 @@ const PersonCard = ({ person, onClick, personData, onAddRelationship }) => {
             onMouseEnter={(e) => {
                 e.currentTarget.style.transform = 'translateY(-2px)';
                 e.currentTarget.style.boxShadow = '0 4px 8px rgba(0,0,0,0.15)';
-                // Show all action buttons on hover
-                const actionButtons = e.currentTarget.querySelectorAll('.action-button');
-                actionButtons.forEach(button => button.style.opacity = '1');
             }}
             onMouseLeave={(e) => {
                 e.currentTarget.style.transform = 'translateY(0)';
                 e.currentTarget.style.boxShadow = '0 2px 4px rgba(0,0,0,0.1)';
-                // Hide all action buttons when not hovering
-                const actionButtons = e.currentTarget.querySelectorAll('.action-button');
-                actionButtons.forEach(button => button.style.opacity = '0');
             }}
         >
-            {/* Add Parent - Top Center */}
-            <button
-                className="action-button add-parent"
-                onClick={(e) => handleActionClick(e, 'add-parent')}
-                style={{
-                    position: 'absolute',
-                    top: '-12px',
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: '#8e44ad',
-                    border: '2px solid white',
-                    borderRadius: '50%',
-                    width: '24px',
-                    height: '24px',
-                    color: 'white',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    opacity: '0',
-                    transition: 'all 0.2s ease',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
-                }}
-                onMouseEnter={(e) => e.target.style.background = '#732d91'}
-                onMouseLeave={(e) => e.target.style.background = '#8e44ad'}
-                title="Add Parent"
-            >
-                ⬆️
-            </button>
-
-            {/* Add Spouse - Left Center */}
-            <button
-                className="action-button add-spouse"
-                onClick={(e) => handleActionClick(e, 'add-spouse')}
-                style={{
-                    position: 'absolute',
-                    left: '-12px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: '#e74c3c',
-                    border: '2px solid white',
-                    borderRadius: '50%',
-                    width: '24px',
-                    height: '24px',
-                    color: 'white',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    opacity: '0',
-                    transition: 'all 0.2s ease',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
-                }}
-                onMouseEnter={(e) => e.target.style.background = '#c0392b'}
-                onMouseLeave={(e) => e.target.style.background = '#e74c3c'}
-                title="Add Spouse"
-            >
-                ❤️
-            </button>
-
-            {/* Add Sibling - Right Center */}
-            <button
-                className="action-button add-sibling"
-                onClick={(e) => handleActionClick(e, 'add-sibling')}
-                style={{
-                    position: 'absolute',
-                    right: '-12px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: '#3498db',
-                    border: '2px solid white',
-                    borderRadius: '50%',
-                    width: '24px',
-                    height: '24px',
-                    color: 'white',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    opacity: '0',
-                    transition: 'all 0.2s ease',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
-                }}
-                onMouseEnter={(e) => e.target.style.background = '#2980b9'}
-                onMouseLeave={(e) => e.target.style.background = '#3498db'}
-                title="Add Sibling"
-            >
-                👫
-            </button>
-
-            {/* Add Child - Bottom Center */}
-            <button
-                className="action-button add-child"
-                onClick={(e) => handleActionClick(e, 'add-child')}
-                style={{
-                    position: 'absolute',
-                    bottom: '-12px',
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: '#27ae60',
-                    border: '2px solid white',
-                    borderRadius: '50%',
-                    width: '24px',
-                    height: '24px',
-                    color: 'white',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    opacity: '0',
-                    transition: 'all 0.2s ease',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
-                }}
-                onMouseEnter={(e) => e.target.style.background = '#229954'}
-                onMouseLeave={(e) => e.target.style.background = '#27ae60'}
-                title="Add Child"
-            >
-                ⬇️
-            </button>
-
             {/* Gender icon */}
             <div style={{
                 width: '40px',
@@ -1082,6 +1644,91 @@ const PersonCard = ({ person, onClick, personData, onAddRelationship }) => {
                     <>b. {birthYear}</>
                 )}
             </p>
+
+            {/* Ancestor expansion arrow */}
+            {hasParents && onToggleAncestors && (
+                <button
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleAncestors(person.id);
+                    }}
+                    style={{
+                        position: 'absolute',
+                        top: '-16px',
+                        left: '50%',
+                        transform: 'translateX(-50%)',
+                        backgroundColor: '#27ae60',
+                        color: 'white',
+                        border: '2px solid white',
+                        borderRadius: '50%',
+                        width: '28px',
+                        height: '28px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        boxShadow: '0 2px 6px rgba(0,0,0,0.2)',
+                        fontSize: '14px',
+                        fontWeight: 'bold',
+                        transition: 'all 0.2s ease',
+                        zIndex: 100,
+                        pointerEvents: 'auto'
+                    }}
+                    onMouseEnter={(e) => {
+                        e.currentTarget.style.backgroundColor = '#229954';
+                        e.currentTarget.style.transform = 'translateX(-50%) scale(1.1)';
+                    }}
+                    onMouseLeave={(e) => {
+                        e.currentTarget.style.backgroundColor = '#27ae60';
+                        e.currentTarget.style.transform = 'translateX(-50%) scale(1)';
+                    }}
+                    title={isAncestorsExpanded ? 'Hide ancestors' : 'Show ancestors'}
+                >
+                    {isAncestorsExpanded ? '↓' : '↑'}
+                </button>
+            )}
+
+            {/* Sibling expansion arrow */}
+            {hasSiblings && onToggleSiblings && (
+                <button
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleSiblings(person.id);
+                    }}
+                    style={{
+                        position: 'absolute',
+                        [isLeftPerson ? 'left' : 'right']: '-16px',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        backgroundColor: '#3498db',
+                        color: 'white',
+                        border: '2px solid white',
+                        borderRadius: '50%',
+                        width: '28px',
+                        height: '28px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                        boxShadow: '0 2px 6px rgba(0,0,0,0.2)',
+                        fontSize: '14px',
+                        fontWeight: 'bold',
+                        transition: 'all 0.2s ease',
+                        zIndex: 10
+                    }}
+                    onMouseEnter={(e) => {
+                        e.currentTarget.style.backgroundColor = '#2980b9';
+                        e.currentTarget.style.transform = 'translateY(-50%) scale(1.1)';
+                    }}
+                    onMouseLeave={(e) => {
+                        e.currentTarget.style.backgroundColor = '#3498db';
+                        e.currentTarget.style.transform = 'translateY(-50%) scale(1)';
+                    }}
+                    title={isExpanded ? 'Hide siblings' : 'Show siblings'}
+                >
+                    {isExpanded ? (isLeftPerson ? '→' : '←') : (isLeftPerson ? '←' : '→')}
+                </button>
+            )}
         </div>
     );
 };

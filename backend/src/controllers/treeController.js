@@ -337,6 +337,48 @@ class TreeController {
     }
 
     /**
+     * Delete a person from the tree
+     */
+    async deletePerson(req, res) {
+        try {
+            const { id } = req.params;
+
+            if (!id) {
+                return res.status(400).json({ error: 'Person ID is required' });
+            }
+
+            const session = driver.session();
+            try {
+                // Check if person exists
+                const checkResult = await session.run(
+                    'MATCH (p:Person {id: $id}) RETURN p',
+                    { id }
+                );
+
+                if (checkResult.records.length === 0) {
+                    return res.status(404).json({ error: 'Person not found' });
+                }
+
+                // Delete the person and all their relationships
+                await session.run(
+                    'MATCH (p:Person {id: $id}) DETACH DELETE p',
+                    { id }
+                );
+
+                res.json({
+                    message: 'Person deleted successfully',
+                    personId: id
+                });
+            } finally {
+                await session.close();
+            }
+        } catch (error) {
+            console.error('Delete person error:', error);
+            res.status(500).json({ error: 'Failed to delete person' });
+        }
+    }
+
+    /**
      * Get tree statistics
      */
     async getTreeStats(req, res) {
@@ -527,6 +569,18 @@ async function createRelationshipsForNewPerson(session, newPersonId, relatedPers
                  MATCH (child:Person {id: $newPersonId})
                  CREATE (spouse)-[:PARENT]->(child)
                  CREATE (child)-[:CHILD]->(spouse)`,
+                { newPersonId, relatedPersonId }
+            );
+
+            // Automatically create sibling relationships with other children of the same parent(s)
+            // This creates bidirectional sibling relationships with all existing children
+            await session.run(
+                `MATCH (newChild:Person {id: $newPersonId})-[:CHILD]->(parent:Person)
+                 MATCH (existingSibling:Person)-[:CHILD]->(parent)
+                 WHERE existingSibling.id <> $newPersonId
+                 AND NOT EXISTS((newChild)-[:SIBLING]-(existingSibling))
+                 CREATE (newChild)-[:SIBLING]->(existingSibling)
+                 CREATE (existingSibling)-[:SIBLING]->(newChild)`,
                 { newPersonId, relatedPersonId }
             );
             break;

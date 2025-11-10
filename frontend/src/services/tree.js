@@ -33,5 +33,10 @@ export const treeService = {
     updatePerson: async (id, personData) => {
         const response = await api.put(`/tree/person/${id}`, personData);
         return response.data;
+    },
+
+    deletePerson: async (id) => {
+        const response = await api.delete(`/tree/person/${id}`);
+        return response.data;
     }
 };

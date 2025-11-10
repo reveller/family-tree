@@ -43,6 +43,7 @@ router.get('/stats', treeController.getTreeStats);
 // Protected routes (tree editing) - require authentication
 router.post('/person', authenticate, personValidation, treeController.addPerson);
 router.put('/person/:id', authenticate, param('id').isUUID(), treeController.updatePerson);
+router.delete('/person/:id', authenticate, param('id').isUUID(), treeController.deletePerson);
 router.post('/person-with-relationship', authenticate, addPersonWithRelationshipValidation, treeController.addPersonWithRelationship);
 router.post('/relationship', authenticate, relationshipValidation, treeController.createRelationship);
 
